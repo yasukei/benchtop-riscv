@@ -11,7 +11,6 @@ Until 1.0.0, any release may break compatibility.
 ### Added
 
 - Test-board CLINT with instruction-attempt-based timer and software interrupts, and Zicntr `time` and `timeh` reads.
-
 - U-mode reporting in `misa`, writable `mstatus.MPRV` and `TW`, PMP configuration storage, and zero-reading trigger CSRs. All sixteen pinned `rv32mi-p` conformance tests are enabled.
 - Single-hart RV32A word atomics and all ten pinned `rv32ua-p` conformance tests. The web app reports `rv32ima`.
 - RV32M multiplication and division, with all eight pinned `rv32um-p` conformance tests enabled.
