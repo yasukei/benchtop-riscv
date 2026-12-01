@@ -2,7 +2,8 @@
 
 The hart executes RV32I, Zicsr and `fence.i` (Zifencei), with minimal M-mode
 and U-mode privilege support. Reset starts in M-mode. S-mode, interrupts, PMP,
-address translation and counter CSRs are not implemented yet.
+and address translation are not implemented yet. The cycle and instruction-retirement
+parts of Zicntr are implemented.
 
 ## Conformance
 
@@ -56,6 +57,23 @@ illegal-instruction exceptions, including when CSRRW suppresses its read with
 the implemented CSRs have no read side effects. Unsupported probes such as
 `mnstatus`, `satp`, PMP, `medeleg` and `mideleg` always trap.
 
+## Counter CSRs
+
+`mcycle`/`mcycleh` (`0xb00`/`0xb80`) are the low and high halves of the
+64-bit instruction-attempt counter, which includes attempts that trap.
+`minstret`/`minstreth` (`0xb02`/`0xb82`) are the halves of the 64-bit
+instruction-retirement counter. M-mode can read and write either half. Each
+counter wraps at 64 bits. An instruction that writes either half suppresses
+its own increment of that counter.
+
+`cycle`/`cycleh` (`0xc00`/`0xc80`) and `instret`/`instreth`
+(`0xc02`/`0xc82`) are read-only views of the machine counters. M-mode can
+always read them. In U-mode, reading either half requires the corresponding
+bit in `mcounteren` (`0x306`). Only CY (bit 0), TM (bit 1), and IR (bit 2)
+are writable. A disabled read or a requested write to a read-only view
+raises an illegal-instruction exception.
+`time` and `timeh` remain unimplemented regardless of TM.
+
 ## Memory access
 
 `Hart` accepts a bus and an optional direct RAM window. An access uses the byte array
@@ -94,7 +112,8 @@ counter, sets M-mode, and normalizes the PC to an unsigned 32-bit value.
 **attempts**, including trapping attempts, rather than retirements. It returns
 `budget` after exactly that many attempts, even when a trap handler repeatedly
 traps. A zero budget does nothing. `step()` attempts one instruction and returns
-`budget`, after trap entry if that instruction traps. `instret` counts only
-successfully retired instructions; `ecall` and `ebreak` do not increment it.
+`budget`, after trap entry if that instruction traps. The host-visible
+`Hart.instret` counts retirements since reset independently of guest writes to
+`minstret`.
 Writes by guest instructions to `x0` are discarded. Unexpected host errors still
 propagate to the caller.

@@ -8,6 +8,10 @@ Until 1.0.0, any release may break compatibility.
 
 ## [Unreleased]
 
+### Added
+
+- Guest cycle and instruction-retirement counters with read-only Zicntr views and U-mode access controls.
+
 ## [0.1.0] - 2026-12-01
 
 First release (Milestone 1). Bare-metal RV32I programs run on a test board with minimal
