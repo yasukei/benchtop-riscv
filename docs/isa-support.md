@@ -6,7 +6,7 @@ address translation and counter CSRs are not implemented yet.
 
 ## Conformance
 
-All 42 committed `rv32ui-p-*` riscv-tests pass on `createTestBoard` in `pnpm test`,
+All tests in the pinned `rv32ui-p` suite pass on `createTestBoard` in `pnpm test`,
 including `ma_data` (misaligned accesses) and `fence_i` (self-modifying code).
 The upstream riscv-tests revision is `3df703cd52d5f0d8224e3c50bf03c6cb70efff98`
 (env revision `6de71edb142be36319e380ce782c3d1830c65d68`); see

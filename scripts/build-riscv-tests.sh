@@ -120,7 +120,7 @@ cat > "$artifacts/README.md" <<README
 # riscv-tests fixtures
 
 Prebuilt ELF32 RISC-V executables and objdump disassemblies (ADR 0005).
-CI consumes the committed files and never invokes the build script.
+CI uses the committed files and does not rebuild them.
 
 ## Provenance
 
@@ -157,8 +157,8 @@ no HTTPS access or custom CA configuration. Both uppercase and lowercase proxy
 variables are passed into the container. The container engine must be local so
 it can bind-mount the host's temporary source directory.
 Every invocation starts from the pinned base image and a fresh source checkout.
-It replaces this directory only after the container build succeeds; pass all suites
-to retain them, for example \`./scripts/build-riscv-tests.sh rv32ui-p rv32um-p\`.
+It replaces this directory only after the container build succeeds. Pass every
+suite you want to retain.
 
 The exact upstream make invocation is (TARGETS are the requested lists with \`.dump\`
 appended, expanded from the copied upstream \`*.Makefrag\` files):

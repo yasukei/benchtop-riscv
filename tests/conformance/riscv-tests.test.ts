@@ -4,17 +4,128 @@ import { parseElf } from "@benchtop-riscv/elf";
 import type { ElfFile } from "@benchtop-riscv/elf";
 import { createTestBoard } from "@benchtop-riscv/machine";
 import { disassemble } from "@benchtop-riscv/riscv";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
+interface Suite {
+  expected: readonly string[];
+  excluded: Readonly<Record<string, string>>;
+}
+
+// Keep each expected list sorted and complete, including excluded tests.
+const suites = {
+  "rv32ui-p": {
+    expected: [
+      "add",
+      "addi",
+      "and",
+      "andi",
+      "auipc",
+      "beq",
+      "bge",
+      "bgeu",
+      "blt",
+      "bltu",
+      "bne",
+      "fence_i",
+      "jal",
+      "jalr",
+      "lb",
+      "lbu",
+      "ld_st",
+      "lh",
+      "lhu",
+      "lui",
+      "lw",
+      "ma_data",
+      "or",
+      "ori",
+      "sb",
+      "sh",
+      "simple",
+      "sll",
+      "slli",
+      "slt",
+      "slti",
+      "sltiu",
+      "sltu",
+      "sra",
+      "srai",
+      "srl",
+      "srli",
+      "st_ld",
+      "sub",
+      "sw",
+      "xor",
+      "xori",
+    ],
+    excluded: {},
+  },
+  "rv32um-p": {
+    expected: ["div", "divu", "mul", "mulh", "mulhsu", "mulhu", "rem", "remu"],
+    excluded: {},
+  },
+  "rv32ua-p": {
+    expected: [
+      "amoadd_w",
+      "amoand_w",
+      "amomax_w",
+      "amomaxu_w",
+      "amomin_w",
+      "amominu_w",
+      "amoor_w",
+      "amoswap_w",
+      "amoxor_w",
+      "lrsc",
+    ],
+    excluded: {},
+  },
+  "rv32mi-p": {
+    expected: [
+      "breakpoint",
+      "csr",
+      "illegal",
+      "instret_overflow",
+      "lh-misaligned",
+      "lw-misaligned",
+      "ma_addr",
+      "ma_fetch",
+      "mcsr",
+      "pmpaddr",
+      "sbreak",
+      "scall",
+      "sh-misaligned",
+      "shamt",
+      "sw-misaligned",
+      "zicntr",
+    ],
+    excluded: {},
+  },
+  "rv32si-p": {
+    expected: ["csr", "dirty", "ma_fetch", "sbreak", "scall", "wfi"],
+    excluded: { dirty: "Needs Sv32 translation (M3)" },
+  },
+} satisfies Record<string, Suite>;
+
+const enabledSuites: readonly (keyof typeof suites)[] = ["rv32ui-p"];
 const fixtureDirectory = new URL("../fixtures/riscv-tests/", import.meta.url);
-const fixtures = readdirSync(fixtureDirectory, { withFileTypes: true })
-  .filter((entry) => entry.isFile() && /^rv32ui-p-[^.]+$/.test(entry.name))
-  .map((entry) => entry.name)
-  .sort();
+const metadata = ["LICENSE", "README.md", "toolchain.txt"];
+const expectedFiles = Object.entries(suites).flatMap(([suite, { expected }]) =>
+  expected.flatMap((test) => [`${suite}-${test}`, `${suite}-${test}.dump`]),
+);
 const instructionBudget = 1_000_000; // Instruction attempts, including traps; not instret.
 // env/p other_exception writes TESTNUM | 1337; HTIF shifts that value right by one.
-// The pinned rv32ui-p tests use TESTNUM <= 128, so ordinary failures cannot match.
+// In the pinned dumps, TESTNUM is at most 128 across all five suites.
+// Ordinary failures report TESTNUM directly, below the highest bit of the mask.
 const otherExceptionMask = 1337 >>> 1;
+
+function checkFixtureList(files: readonly string[]): void {
+  const missing = expectedFiles.filter((name) => !files.includes(name));
+  const unlisted = files.filter((name) => !expectedFiles.includes(name));
+  const errors: string[] = [];
+  if (missing.length > 0) errors.push(`Missing riscv-tests fixtures: ${missing.join(", ")}`);
+  if (unlisted.length > 0) errors.push(`Unlisted riscv-tests fixtures: ${unlisted.join(", ")}`);
+  if (errors.length > 0) throw new Error(errors.join("\n"));
+}
 
 function failureMessage(stop: StopReason, pc: number, elf: ElfFile): string {
   if (stop.kind === "halt") {
@@ -47,24 +158,60 @@ function failureMessage(stop: StopReason, pc: number, elf: ElfFile): string {
   return `${reason}; PC 0x${pc.toString(16).padStart(8, "0")}; ELF disassembly: ${instruction}`;
 }
 
-describe("rv32ui-p riscv-tests", () => {
-  it("finds at least one ELF fixture", () => {
-    expect(fixtures, "No rv32ui-p-* ELF fixtures found").not.toHaveLength(0);
+describe("riscv-tests fixture lists", () => {
+  it("accounts for every committed ELF and dump, including fixtures for disabled suites", () => {
+    const files = readdirSync(fixtureDirectory, { withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => entry.name)
+      .filter((name) => !metadata.includes(name) && !name.endsWith(".Makefrag"));
+    checkFixtureList(files);
   });
 
-  it.each(fixtures)("%s", (name) => {
-    const elf = parseElf(readFileSync(new URL(name, fixtureDirectory)));
-    const board = createTestBoard();
-    board.load(elf);
-    const stop = board.run(instructionBudget);
-    if (stop.kind !== "halt" || stop.exitCode !== 0) {
-      throw new Error(`${name}: ${failureMessage(stop, board.hart.pc, elf)}`);
-    }
+  it.each(Object.entries(suites))(
+    "%s has sorted, unique names and documented exclusions",
+    (_suite, { expected, excluded }) => {
+      expect(expected).toEqual([...new Set(expected)].sort());
+      for (const [name, reason] of Object.entries(excluded)) {
+        expect(expected).toContain(name);
+        expect(reason.trim()).not.toBe("");
+      }
+    },
+  );
+
+  it.each(["rv32ui-p-add", "rv32um-p-div"])("rejects a missing %s fixture", (name) => {
+    expect(() => checkFixtureList(expectedFiles.filter((file) => file !== name))).toThrow(
+      `Missing riscv-tests fixtures: ${name}`,
+    );
+  });
+
+  it.each(["rv32ui-p-unlisted", "rv32um-p-unlisted"])("rejects an unlisted %s fixture", (name) => {
+    expect(() => checkFixtureList([...expectedFiles, name])).toThrow(
+      `Unlisted riscv-tests fixtures: ${name}`,
+    );
   });
 });
 
+for (const suite of enabledSuites) {
+  const { expected, excluded } = suites[suite];
+  const tests = expected.filter((name) => !Object.hasOwn(excluded, name));
+  describe(`${suite} riscv-tests`, () => {
+    it.each(tests.map((test) => `${suite}-${test}`))("%s", (name) => {
+      const elf = parseElf(readFileSync(new URL(name, fixtureDirectory)));
+      const board = createTestBoard();
+      board.load(elf);
+      const stop = board.run(instructionBudget);
+      if (stop.kind !== "halt" || stop.exitCode !== 0) {
+        throw new Error(`${name}: ${failureMessage(stop, board.hart.pc, elf)}`);
+      }
+    });
+  });
+}
+
 describe("riscv-tests failure diagnostics", () => {
-  const elf = parseElf(readFileSync(new URL("rv32ui-p-add", fixtureDirectory)));
+  let elf: ElfFile;
+  beforeAll(() => {
+    elf = parseElf(readFileSync(new URL("rv32ui-p-add", fixtureDirectory)));
+  });
 
   it.each([3, 17, 128])("reports the failing guest test number %i", (exitCode) => {
     expect(failureMessage({ kind: "halt", exitCode }, elf.entry, elf)).toBe(
