@@ -16,7 +16,7 @@ test("loads the app and connects to the machine Worker without console errors", 
   });
   await page.goto("./");
   await expect(page.getByRole("heading", { name: "benchtop-riscv" })).toBeVisible();
-  await expect(page.getByLabel("Machine status")).toHaveText("Ready (rv32i)");
+  await expect(page.getByLabel("Machine status")).toHaveText("Ready (rv32im)");
   const icon = page.locator('link[rel="icon"]');
   await expect(icon).toHaveAttribute("type", "image/svg+xml");
   // Headless browsers do not always request favicons automatically.

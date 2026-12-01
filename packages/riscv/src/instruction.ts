@@ -20,6 +20,10 @@ export type Instruction =
       "add" | "sub" | "sll" | "slt" | "sltu" | "xor" | "srl" | "sra" | "or" | "and",
       { rd: number; rs1: number; rs2: number }
     >
+  | Forms<
+      "mul" | "mulh" | "mulhsu" | "mulhu" | "div" | "divu" | "rem" | "remu",
+      { rd: number; rs1: number; rs2: number }
+    >
   | Forms<"fence", { pred: number; succ: number }>
   | Forms<"fence.i" | "ecall" | "ebreak" | "mret" | "wfi">
   | Forms<"csrrw" | "csrrs" | "csrrc", { rd: number; rs1: number; csr: number }>

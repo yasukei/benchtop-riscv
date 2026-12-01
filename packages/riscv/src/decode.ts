@@ -6,10 +6,11 @@ const loads = ["lb", "lh", "lw", undefined, "lbu", "lhu"] as const;
 const stores = ["sb", "sh", "sw"] as const;
 const immediates = ["addi", undefined, "slti", "sltiu", "xori", undefined, "ori", "andi"] as const;
 const registers = ["add", "sll", "slt", "sltu", "xor", "srl", "or", "and"] as const;
+const multiplyDivide = ["mul", "mulh", "mulhsu", "mulhu", "div", "divu", "rem", "remu"] as const;
 const csrRegisters = [undefined, "csrrw", "csrrs", "csrrc"] as const;
 const csrImmediates = ["csrrwi", "csrrsi", "csrrci"] as const;
 
-/** Decode an RV32I/Zicsr/Zifencei instruction, or preserve an unsupported word as u32. */
+/** Decode an RV32IM/Zicsr/Zifencei instruction, or preserve an unsupported word as u32. */
 export function decode(word: number): Instruction {
   word >>>= 0;
   const rd = f.rd(word);
@@ -52,6 +53,7 @@ export function decode(word: number): Instruction {
       break;
     }
     case 0x33: {
+      if (funct7 === 1) return { op: multiplyDivide[funct3]!, rd, rs1, rs2 };
       if (funct7 === 0x20 && (funct3 === 0 || funct3 === 5)) {
         return { op: funct3 === 0 ? "sub" : "sra", rd, rs1, rs2 };
       }

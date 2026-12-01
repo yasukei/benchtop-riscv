@@ -12,7 +12,41 @@ interface ConnectedInterruptSource {
   deadline: bigint | undefined;
 }
 
-/** RV32I interpreter with M/U privilege and machine trap delivery. */
+function multiplyHigh(a: number, b: number, signedA: boolean, signedB: boolean): number {
+  const aLow = a & 0xffff;
+  const bLow = b & 0xffff;
+  const aHigh = signedA ? a >> 16 : a >>> 16;
+  const bHigh = signedB ? b >> 16 : b >>> 16;
+
+  // All partial products and their carry fit exactly in a JS number.
+  // Floor division propagates the carry even when the cross terms are negative.
+  const middle = aHigh * bLow + aLow * bHigh + ((aLow * bLow) >>> 16);
+  return aHigh * bHigh + Math.floor(middle / 0x10000);
+}
+
+function multiplyDivide(funct3: number, a: number, b: number): number {
+  switch (funct3) {
+    case 0: // mul
+      return Math.imul(a, b);
+    case 1: // mulh
+      return multiplyHigh(a, b, true, true);
+    case 2: // mulhsu
+      return multiplyHigh(a, b, true, false);
+    case 3: // mulhu
+      return multiplyHigh(a, b, false, false);
+    case 4: // div
+      // The shared 32-bit writeback wraps INT32_MIN / -1 to INT32_MIN.
+      return b === 0 ? -1 : Math.trunc(a / b);
+    case 5: // divu
+      return b === 0 ? -1 : Math.trunc((a >>> 0) / (b >>> 0));
+    case 6: // rem
+      return b === 0 ? a : a % b;
+    default: // funct3 = 7 (remu)
+      return b === 0 ? a : (a >>> 0) % (b >>> 0);
+  }
+}
+
+/** RV32IM interpreter with M/U privilege and machine trap delivery. */
 export class Hart {
   readonly x = new Int32Array(32);
   pc = 0;
@@ -289,6 +323,10 @@ export class Hart {
         break;
       }
       case 0x33:
+        if (funct7 === 1) {
+          value = multiplyDivide(funct3, a, b);
+          break;
+        }
         if (funct7 !== 0 && !(funct7 === 0x20 && (funct3 === 0 || funct3 === 5))) {
           return this.illegal(word);
         }
