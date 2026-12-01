@@ -1,5 +1,12 @@
 import { BusError, MachineInterrupt } from "@benchtop-riscv/core";
-import type { AccessSize, Bus, InterruptSource, RamWindow, StopReason } from "@benchtop-riscv/core";
+import type {
+  AccessSize,
+  Bus,
+  InterruptSource,
+  RamWindow,
+  StopReason,
+  TimeSource,
+} from "@benchtop-riscv/core";
 import * as f from "./fields.js";
 import { atomicResult, decodeAtomicOp } from "./atomic.js";
 import { Csrs, Trap, mstatusMie, mstatusMpie, mstatusMpp, mstatusMprv } from "./csrs.js";
@@ -56,6 +63,7 @@ export class Hart {
   private privilege: 0 | 3 = 3;
   private reservation: number | undefined;
   private readonly csrs = new Csrs();
+  private timeSource: TimeSource | undefined;
   private readonly interruptSources: ConnectedInterruptSource[] = [];
   // Keep the per-attempt increment and comparison in exact number arithmetic.
   private attemptEpoch = 0n;
@@ -87,6 +95,11 @@ export class Hart {
         this.updateDeadlineCheck();
       },
     };
+  }
+
+  /** Connect the board clock for the read-only time and timeh CSRs. */
+  connectTimeSource(source: TimeSource): void {
+    this.timeSource = source;
   }
 
   reset(pc: number): void {
@@ -453,7 +466,7 @@ export class Hart {
       }
       return;
     }
-    this.bus.store(address, size, value >>> 0);
+    this.bus.store(address, size, size === 4 ? value >>> 0 : value & (size === 1 ? 0xff : 0xffff));
   }
 
   private executeCsr(word: number): number {
@@ -476,7 +489,7 @@ export class Hart {
     if (writes && address >>> 10 === 3) return this.illegal(word);
     // Validate existence even when CSRRW suppresses the architectural read (rd=x0).
     // These minimal CSRs have no read side effects.
-    const old = this.csrs.read(address);
+    const old = this.csrs.read(address, this.timeSource);
     if (old === undefined) return this.illegal(word);
     if (writes) {
       this.csrs.write(

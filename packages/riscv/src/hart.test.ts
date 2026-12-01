@@ -292,6 +292,18 @@ describe("hart control and faults", () => {
     expect(bus.loads).toEqual([{ address: 0x1000, size: 4 }]);
   });
 
+  it("passes truncated byte and halfword store values to a bus device", () => {
+    const { hart, bus } = program([encodeS(0, 1, 2, 0), encodeS(1, 1, 2, 2)]);
+    hart.x[1] = 0x1100;
+    hart.x[2] = 0xdeadbe41;
+
+    hart.run(2);
+    expect(bus.stores).toEqual([
+      { address: 0x1100, size: 1, value: 0x41 },
+      { address: 0x1102, size: 2, value: 0xbe41 },
+    ]);
+  });
+
   it.each([2, 4] as const)(
     "routes a %i-byte store crossing the window wholly to the bus",
     (size) => {
@@ -299,7 +311,9 @@ describe("hart control and faults", () => {
       hart.x[1] = 0x10bf;
       hart.x[2] = -1;
       expect(hart.step().kind).toBe("budget");
-      expect(bus.stores).toEqual([{ address: 0x10bf, size, value: 0xffffffff }]);
+      expect(bus.stores).toEqual([
+        { address: 0x10bf, size, value: size === 2 ? 0xffff : 0xffffffff },
+      ]);
       expect([...bus.bytes.subarray(191, 191 + size)]).toEqual(Array<number>(size).fill(255));
     },
   );

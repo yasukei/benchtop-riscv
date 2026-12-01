@@ -3,7 +3,7 @@
 The hart executes RV32IMA, Zicsr and `fence.i` (Zifencei), with minimal M-mode
 and U-mode privilege support. Reset starts in M-mode. Machine-level interrupts are
 implemented. PMP CSRs store configuration without enforcing it. S-mode and address
-translation are planned. The cycle and instruction-retirement parts of Zicntr are implemented.
+translation are planned. Zicntr provides cycle, instruction-retirement and time counters.
 
 ## Conformance
 
@@ -85,7 +85,10 @@ always read them. In U-mode, reading either half requires the corresponding
 bit in `mcounteren` (`0x306`). Only CY (bit 0), TM (bit 1), and IR (bit 2)
 are writable. A disabled read or a requested write to a read-only view
 raises an illegal-instruction exception.
-`time` and `timeh` remain unimplemented regardless of TM.
+`time` and `timeh` (`0xc01` and `0xc81`) are the read-only low and high halves of
+the board's unsigned 64-bit `mtime` for the current attempt. U-mode reads require
+TM. A hart without a time source raises an illegal-instruction exception on either
+read.
 
 ## Memory access
 
@@ -153,6 +156,26 @@ to retire as a no-op.
 
 An interrupt source can drive lines and schedule changes on the
 [device attempt clock](adr/0008-device-attempt-clock-and-interrupt-deadlines.md).
+
+## Test board
+
+| Physical address            | Region                                                                        |
+| --------------------------- | ----------------------------------------------------------------------------- |
+| `0x0200_0000`–`0x0200_ffff` | Single-hart CLINT (64 KiB).                                                   |
+| `0x8000_0000` onward        | RAM (16 MiB by default). Optional HTIF uses the ELF's `tohost` symbol in RAM. |
+
+The CLINT decodes aligned 32-bit accesses to `msip` at offset `0x0000`, the low
+and high words of `mtimecmp` at `0x4000` and `0x4004`, and the low and high words
+of `mtime` at `0xbff8` and `0xbffc`. Other accesses raise bus faults. Bit 0 of
+`msip` drives MSIP. MTIP is pending while the unsigned `mtime` is greater than
+or equal to `mtimecmp`.
+
+`mtime` ticks every 10 [attempts](adr/0008-device-attempt-clock-and-interrupt-deadlines.md)
+and wraps at 64 bits. A read observes the value at the start of its attempt.
+Writing either half preserves the other half and restarts the phase so the next
+tick is 10 attempts after the write. A successful ELF load resets `mtime` and
+`msip` to zero, restarts the phase and clears both interrupt lines. This board
+resets `mtimecmp` to all ones. A rejected load preserves the CLINT state.
 
 ## Execution budget
 

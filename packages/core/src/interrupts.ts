@@ -11,3 +11,8 @@ export interface InterruptSource {
   /** Replace the one-shot deadline, or cancel it with undefined. */
   setDeadline(attempt: bigint | undefined): void;
 }
+
+/** Provides the unsigned 64-bit time at the current attempt. */
+export interface TimeSource {
+  readTime(): bigint;
+}

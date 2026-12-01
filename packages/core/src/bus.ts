@@ -4,7 +4,8 @@ export type AccessSize = 1 | 2 | 4;
 /**
  * A memory-mapped device. Offsets are relative to the device's base address and are always
  * within `[0, size)`. Values are unsigned 32-bit integers (`>>> 0`); a load of 1 or 2 bytes
- * returns the zero-extended value and the hart sign-extends it if needed.
+ * returns the zero-extended value and the hart sign-extends it if needed. Store values
+ * are truncated to the access width by the hart.
  */
 export interface Device {
   readonly size: number;

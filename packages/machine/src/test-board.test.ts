@@ -169,6 +169,67 @@ describe("test board ELF loading", () => {
   });
 });
 
+describe("test board CLINT loading", () => {
+  const addresses = [
+    0x020000b7, // lui x1, 0x02000: msip
+    0x02004137, // lui x2, 0x02004: mtimecmp
+    0x0200c1b7, // lui x3, 0x0200c: mtime is eight bytes below.
+  ];
+  const configure = [
+    0x00100213, // addi x4, x0, 1
+    0x0040a023, // sw x4, 0(x1): assert MSIP
+    0x00412023, // sw x4, 0(x2): mtimecmp low = 1
+    0x00012223, // sw x0, 4(x2): mtimecmp high = 0
+    0x01900293, // addi x5, x0, 25
+    0xfe51ac23, // sw x5, -8(x3): mtime low = 25, restart phase at attempt 8
+  ];
+  const inspect = [
+    0xff81a303, // lw x6, -8(x3): mtime low
+    0xffc1a383, // lw x7, -4(x3): mtime high
+    0x00012403, // lw x8, 0(x2): mtimecmp low
+    0x00412483, // lw x9, 4(x2): mtimecmp high
+    0x0000a503, // lw x10, 0(x1): msip
+    0x344025f3, // csrr x11, mip
+  ];
+  const readTickBefore = 0xff81a603; // lw x12, -8(x3)
+  const readTickAfter = 0xff81a683; // lw x13, -8(x3)
+  const nop = 0x00000013;
+  const runningElf = makeElf({
+    words: [...addresses, ...configure, ...inspect, nop, nop, readTickBefore, readTickAfter, loop],
+  });
+  const interruptBits = (1 << 3) | (1 << 7);
+
+  it("clears the CLINT and restarts its phase after a successful reload", () => {
+    const board = createTestBoard({ ramSize: 512 });
+    board.load(runningElf);
+    board.run(15);
+    expect([...board.hart.x.slice(6, 12)]).toEqual([25, 0, 1, 0, 1, interruptBits]);
+
+    board.load(
+      makeElf({
+        words: [...addresses, ...inspect, readTickBefore, readTickAfter, loop],
+      }),
+    );
+    board.run(11);
+    expect([...board.hart.x.slice(6, 12)]).toEqual([0, 0, -1, -1, 0, 0]);
+    expect([...board.hart.x.slice(12, 14)]).toEqual([0, 1]); // Attempts 9 and 10.
+  });
+
+  it("preserves the CLINT and its timer phase when a load is rejected", () => {
+    const board = createTestBoard({ ramSize: 512 });
+    board.load(runningElf);
+    board.run(9);
+
+    const invalidElf = makeElf({ htif: true, tohost: base + 508 });
+    expect(() => board.load(invalidElf)).toThrowError(
+      expect.objectContaining({ code: "invalid-htif" }),
+    );
+    board.run(10);
+    expect([...board.hart.x.slice(6, 12)]).toEqual([25, 0, 1, 0, 1, interruptBits]);
+    expect([...board.hart.x.slice(12, 14)]).toEqual([25, 26]); // Attempts 17 and 18.
+  });
+});
+
 describe("test board memory inspection", () => {
   it("reads unsigned little-endian words, including guest writes and zero-filled RAM", () => {
     const board = createTestBoard({ ramSize: 512 });

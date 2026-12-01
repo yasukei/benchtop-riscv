@@ -145,3 +145,57 @@ describe("counters", () => {
     expect(readTrapState(hart, bus)).toMatchObject({ mcause: 2, mtval: word });
   });
 });
+
+describe("time counters", () => {
+  const timeSource = { readTime: () => 0x89ab_cdef_0123_4567n };
+
+  it("reads both halves of the connected clock in M-mode with TM clear", () => {
+    const { hart } = program([read(0xc01, 3), read(0xc81, 4)]);
+    hart.connectTimeSource(timeSource);
+
+    hart.run(2);
+    expect(hart.x[3]).toBe(0x0123_4567);
+    expect(hart.x[4]! >>> 0).toBe(0x89ab_cdef);
+    expect(hart.instret).toBe(2);
+  });
+
+  it.each([
+    [0xc01, 0x0123_4567],
+    [0xc81, 0x89ab_cdef],
+  ])("gates U-mode time CSR 0x%s on TM", (address, expected) => {
+    const instruction = read(address, 3);
+    for (const mask of [2, 5]) {
+      const { hart, bus } = program([
+        csr(0x306, 5, 0, mask),
+        write(0x341, 1),
+        0x30200073, // mret to U-mode
+        instruction,
+      ]);
+      hart.connectTimeSource(timeSource);
+      const userPc = bus.base + 12;
+      hart.x[1] = userPc;
+      hart.run(4);
+      if (mask === 2) {
+        expect(hart.pc).toBe(userPc + 4);
+        expect(hart.x[3]! >>> 0).toBe(expected);
+      } else {
+        expect(hart.pc).toBe(0);
+        expect(readTrapState(hart, bus)).toMatchObject({
+          mepc: userPc,
+          mcause: 2,
+          mtval: instruction,
+        });
+      }
+    }
+  });
+
+  it.each([0xc01, 0xc81])("rejects writes to time CSR 0x%s even with a source", (address) => {
+    const instruction = csr(address, 2, 3, 1);
+    const { hart, bus } = program([instruction]);
+    hart.connectTimeSource(timeSource);
+    hart.step();
+
+    expect(hart.instret).toBe(0);
+    expect(readTrapState(hart, bus)).toMatchObject({ mcause: 2, mtval: instruction });
+  });
+});

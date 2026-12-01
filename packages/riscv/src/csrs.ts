@@ -1,4 +1,5 @@
 import { MachineInterrupt } from "@benchtop-riscv/core";
+import type { TimeSource } from "@benchtop-riscv/core";
 
 const machineInterruptMask =
   (1 << MachineInterrupt.MSIP) | (1 << MachineInterrupt.MTIP) | (1 << MachineInterrupt.MEIP);
@@ -74,7 +75,7 @@ export class Csrs {
   }
 
   /** Undefined means the CSR does not exist, including for write-only instructions. */
-  read(address: number): number | undefined {
+  read(address: number, timeSource?: TimeSource): number | undefined {
     switch (address) {
       case 0x300:
         return this.mstatus;
@@ -104,6 +105,13 @@ export class Csrs {
       case 0xb00: // mcycle
       case 0xc00: // cycle
         return this.cycleLow;
+      case 0xc01: // time
+      case 0xc81: {
+        // timeh
+        const time = timeSource?.readTime();
+        if (time === undefined) return undefined;
+        return Number(BigInt.asUintN(32, time >> (address === 0xc81 ? 32n : 0n)));
+      }
       case 0xb02: // minstret
       case 0xc02: // instret
         return this.instretLow;
