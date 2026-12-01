@@ -1,20 +1,19 @@
 # ISA support
 
-The hart executes RV32I, Zicsr and `fence.i` (Zifencei), with minimal M-mode
+The hart executes RV32IM, Zicsr and `fence.i` (Zifencei), with minimal M-mode
 and U-mode privilege support. Reset starts in M-mode. Machine-level interrupts are
 implemented. S-mode, PMP, and address translation are planned. The cycle and instruction-retirement
 parts of Zicntr are implemented.
 
 ## Conformance
 
-All tests in the pinned `rv32ui-p` suite pass on `createTestBoard` in `pnpm test`,
-including `ma_data` (misaligned accesses) and `fence_i` (self-modifying code).
+All tests in the pinned `rv32ui-p` and `rv32um-p` suites pass on `createTestBoard`
+in `pnpm test`, including `ma_data` (misaligned accesses), `fence_i` (self-modifying
+code), and all eight M instructions.
 The upstream riscv-tests revision is `3df703cd52d5f0d8224e3c50bf03c6cb70efff98`
 (env revision `6de71edb142be36319e380ce782c3d1830c65d68`); see
 [fixture provenance](../tests/fixtures/riscv-tests/README.md).
 Each test must report HTIF exit code 0 within 1,000,000 instruction attempts.
-This verifies the pinned `rv32ui-p` suite; other suites and signature-based
-riscv-arch-test are not covered.
 
 ## Instructions
 
@@ -22,6 +21,7 @@ riscv-arch-test are not covered.
 | ---------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | Upper immediates | `lui`, `auipc`                                                         | Results wrap to 32 bits.                                                                                |
 | Register ALU     | `add`, `sub`, `sll`, `slt`, `sltu`, `xor`, `srl`, `sra`, `or`, `and`   | Register shift counts use the low five bits.                                                            |
+| Multiply/divide  | `mul`, `mulh`, `mulhsu`, `mulhu`, `div`, `divu`, `rem`, `remu`         | Quotients truncate toward zero.                                                                         |
 | Immediate ALU    | `addi`, `slti`, `sltiu`, `xori`, `ori`, `andi`, `slli`, `srli`, `srai` | Immediates are sign-extended; shifts use five-bit counts.                                               |
 | Jumps            | `jal`, `jalr`                                                          | Link is PC + 4; `jalr` clears target bit 0.                                                             |
 | Branches         | `beq`, `bne`, `blt`, `bge`, `bltu`, `bgeu`                             | Only taken targets must be four-byte aligned.                                                           |
@@ -29,6 +29,10 @@ riscv-arch-test are not covered.
 | Stores           | `sb`, `sh`, `sw`                                                       | Little-endian. Misaligned accesses are performed.                                                       |
 | Ordering         | `fence`, `fence.i`                                                     | No-ops: execution is sequential and there is no instruction cache. Self-modifying code is fetched anew. |
 | Environment      | `ecall`, `ebreak`                                                      | Deliver synchronous traps to M-mode.                                                                    |
+
+Division by zero returns an all-ones quotient and the dividend as the remainder.
+Signed division overflow (`-2147483648 / -1`) returns the dividend as the quotient
+and zero as the remainder.
 
 | System    | Implemented instructions                                | Notes                                                                                                                                                  |
 | --------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -40,7 +44,7 @@ riscv-arch-test are not covered.
 | CSR                                         | Address         | Behavior                                                                                                                                                                                   |
 | ------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `mstatus`                                   | `0x300`         | Only MIE (bit 3), MPIE (bit 7) and MPP (bits 12:11) exist; other fields read zero. MPP is WARL: U (`00`) and M (`11`) are retained; S (`01`) and reserved (`10`) become U, matching Spike. |
-| `misa`                                      | `0x301`         | Reads `0x40000100` (RV32I). It is MRW: writes are legal and ignored (WARL), so probing extension support does not trap.                                                                    |
+| `misa`                                      | `0x301`         | Reads `0x40001100` (RV32IM). It is MRW: writes are legal and ignored (WARL), so probing extension support does not trap.                                                                   |
 | `mie`                                       | `0x304`         | MSIE (bit 3), MTIE (bit 7), and MEIE (bit 11) are writable. Other bits read zero.                                                                                                          |
 | `mtvec`                                     | `0x305`         | MODE 0 selects direct entry and MODE 1 selects vectored entry. Writes clear MODE bit 1, mapping 2 to 0 and 3 to 1.                                                                         |
 | `mscratch`                                  | `0x340`         | Read/write 32-bit scratch register.                                                                                                                                                        |

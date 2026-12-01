@@ -4,7 +4,7 @@ These tests use the committed guest programs in `tests/fixtures/` in two ways:
 
 - Execution tests run guest programs on a full machine and check the result.
   - `riscv-tests.test.ts` runs the expected tests of each enabled suite on
-    `createTestBoard`. Currently only `rv32ui-p` is enabled. Each test must halt
+    `createTestBoard`. The `rv32ui-p` and `rv32um-p` suites are enabled. Each test must halt
     through HTIF with exit code 0 within 1,000,000 instruction attempts, which
     include trapping attempts. Failures report the guest test number, identify
     unexpected traps from the `other_exception` path, or show the stop reason, PC

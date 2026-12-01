@@ -166,6 +166,14 @@ export function disassemble(word: number, pc?: number): string {
     case "sra":
     case "or":
     case "and":
+    case "mul":
+    case "mulh":
+    case "mulhsu":
+    case "mulhu":
+    case "div":
+    case "divu":
+    case "rem":
+    case "remu":
       return `${i.op}\t${reg(i.rd)},${reg(i.rs1)},${reg(i.rs2)}`;
     case "fence":
       return i.pred === 15 && i.succ === 15

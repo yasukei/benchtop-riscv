@@ -188,7 +188,7 @@ describe("hart control and faults", () => {
     ["reserved store", encodeS(3, 0, 0, 0)],
     ["reserved SLLI", encodeI(0x13, 1, 1, 0, 0x20)],
     ["reserved SRLI", encodeI(0x13, 5, 1, 0, 0x20)],
-    ["RV32M", encodeR(0x33, 0, 1, 1, 0, 0)],
+    ["reserved register ALU", encodeR(0x33, 0, 2, 1, 0, 0)],
     ["reserved SUB", encodeR(0x33, 1, 0x20, 1, 0, 0)],
     ["reserved fence", encodeI(0x0f, 2, 0, 0, 0)],
     ["misaligned JAL", encodeJ(1, 2)],

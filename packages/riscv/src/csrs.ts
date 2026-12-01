@@ -61,7 +61,7 @@ export class Csrs {
       case 0x300:
         return this.mstatus;
       case 0x301:
-        return 0x40000100; // MXL=RV32, I; WARL writes are ignored.
+        return 0x40001100; // MXL=RV32, I and M; WARL writes are ignored.
       case 0xf11: // mvendorid
       case 0xf12: // marchid
       case 0xf13: // mimpid
