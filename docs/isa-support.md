@@ -282,6 +282,40 @@ state, remembered input levels, outstanding claims and hart lines.
 [qemu-plic]: https://github.com/qemu/qemu/blob/v10.2.0/hw/intc/sifive_plic.c
 [plic-spec]: https://github.com/riscv/riscv-plic-spec/blob/master/riscv-plic.adoc
 
+## ns16550a UART
+
+The UART uses eight byte-wide registers with a register shift of 0, matching
+QEMU `virt`. Halfword and word accesses raise bus faults.
+
+| Offset | Register        | Behavior                                                                                                                                                                                                |
+| ------ | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0      | RBR / THR / DLL | Reading RBR dequeues the oldest input byte or returns zero when empty. Writing THR sends a byte to the host. With LCR.DLAB set, both accesses use the divisor low byte instead.                         |
+| 1      | IER / DLM       | Stores the four interrupt enable bits. Bits 0 and 1 enable receive data available and THR empty. With LCR.DLAB set, both accesses use the divisor high byte instead.                                    |
+| 2      | IIR / FCR       | IIR reports receive data available (`0x04`), THR empty (`0x02`), or no interrupt (`0x01`), in that order. FCR bit 0 sets IIR bits 7:6 to `11` while enabled. Writing FCR bit 1 clears the receive FIFO. |
+| 3      | LCR             | Stores all eight bits. Bit 7 selects the divisor latches.                                                                                                                                               |
+| 4      | MCR             | Stores the low five bits. The modem control outputs and loopback have no effect.                                                                                                                        |
+| 5      | LSR             | Bit 0 reports receive data ready. Bits 5 and 6 report THR and transmitter empty. Other bits read zero. Writes are ignored.                                                                              |
+| 6      | MSR             | Reads return zero. Writes are ignored.                                                                                                                                                                  |
+| 7      | SCR             | Stores a scratch byte.                                                                                                                                                                                  |
+
+The 16-byte receive FIFO stays usable with either value of FCR bit 0.
+`pushInput(bytes)` returns the number of bytes accepted. When the FIFO fills,
+it preserves queued bytes and drops excess new input without setting an overrun
+flag. Receive data available stays asserted while input is queued and IER bit 0
+is enabled, regardless of the FCR trigger level. This lets Linux receive a single
+keystroke when it selects an eight-byte trigger, without a character timeout.
+
+A THR write clears the old THR-empty interrupt, then calls the host byte sink
+synchronously. When the sink returns, the transmitter is empty and raises a new
+THR-empty interrupt if IER bit 1 is enabled. Enabling IER bit 1 while the
+transmitter is empty also raises it. Reading IIR acknowledges THR empty only
+when it reports that source. RBR and IIR are the only reads with side effects.
+The interrupt output is high while either enabled source is pending.
+
+The divisor is stored without affecting baud rate. Transmission uses no timers.
+Reset discards queued input, clears the interrupt line and zeros the stored
+registers. IIR then reads `0x01` and LSR reads `0x60`.
+
 ## Execution budget
 
 `reset(pc)` clears the integer registers, mutable CSRs, retired-instruction counter,
