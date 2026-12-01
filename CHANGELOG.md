@@ -20,6 +20,7 @@ Until 1.0.0, any release may break compatibility.
 
 ### Fixed
 
+- Expose changed registers and the current instruction to screen readers.
 - Show unexpected machine Worker errors during ELF loading or execution as a fault, and keep the previous file name when a replacement fails.
 
 ## [0.1.0] - 2026-12-01

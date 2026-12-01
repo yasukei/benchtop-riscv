@@ -13,6 +13,13 @@ test("loads, steps and runs an ELF to pass, then resets it", async ({ page }) =>
   const step = page.getByRole("button", { name: "Step", exact: true });
   const pause = page.getByRole("button", { name: "Pause", exact: true });
   const reset = page.getByRole("button", { name: "Reset", exact: true });
+  const instruction = page.getByRole("region", { name: "Current instruction" }).getByRole("code");
+  const pcRow = page.getByRole("row").filter({
+    has: page.getByRole("rowheader", { name: "pc", exact: true }),
+  });
+  const zeroRow = page.getByRole("row").filter({
+    has: page.getByRole("rowheader", { name: "x0", exact: true }),
+  });
   await expect(run).toBeDisabled();
   await expect(step).toBeDisabled();
   await expect(pause).toBeDisabled();
@@ -23,17 +30,19 @@ test("loads, steps and runs an ELF to pass, then resets it", async ({ page }) =>
   await expect(page.getByLabel("Execution status")).toHaveText("loaded");
   await expect(page.getByLabel("pc", { exact: true })).toHaveText("0x80000000");
   await expect(page.getByLabel("instret", { exact: true })).toHaveText("0");
-  await expect(
-    page.getByRole("region", { name: "Current instruction" }).locator("code"),
-  ).toContainText("0x80000000: 0x0500006f");
-  await expect(
-    page.getByRole("region", { name: "Current instruction" }).locator("code"),
-  ).toContainText("j");
+  await expect(instruction).toContainText("0x80000000: 0x0500006f");
+  await expect(instruction).toContainText("j");
   await step.click();
   await expect(page.getByLabel("pc", { exact: true })).toHaveText("0x80000050");
-  await expect(page.getByLabel("pc", { exact: true }).locator("xpath=ancestor::tr")).toHaveClass(
-    "changed",
-  );
+  await expect(pcRow).toHaveClass("changed");
+  await expect(pcRow).toMatchAriaSnapshot(`
+    - row:
+      - cell:
+        - status "pc": "0x80000050"
+        - text: changed
+  `);
+  expect(await pcRow.ariaSnapshot()).not.toContain("●");
+  expect(await zeroRow.ariaSnapshot()).not.toMatch(/\bchanged\b/i);
   await expect(page.getByLabel("instret", { exact: true })).toHaveText("1");
   await expect(page.getByLabel("Execution status")).toHaveText("paused");
   await run.click();
