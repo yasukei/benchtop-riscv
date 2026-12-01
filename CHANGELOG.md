@@ -10,6 +10,7 @@ Until 1.0.0, any release may break compatibility.
 
 ### Added
 
+- Sv32 virtual address translation with hardware A/D updates, page-fault delegation, and MPRV, SUM and MXR permission checks. All six pinned `rv32si-p` conformance tests are enabled.
 - Single-hart SiFive-layout PLIC device with level-triggered inputs and machine and supervisor interrupt contexts.
 
 ## [0.2.0] - 2026-12-01

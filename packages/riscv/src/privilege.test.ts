@@ -7,6 +7,7 @@ const csr = (address: number, funct3: number, rd = 2, source = 1) =>
   encodeI(0x73, funct3, rd, source, address);
 const addi = (rd: number, rs1: number, imm: number) => encodeI(0x13, 0, rd, rs1, imm);
 const mprv = 1 << 17;
+const sum = 1 << 18;
 const tw = 1 << 21;
 
 function fixture() {
@@ -39,7 +40,7 @@ describe("machine CSRs", () => {
     ["mepc", 0x341, 0xfffffffc],
     ["mcause", 0x342, 0xffffffff],
     ["mtval", 0x343, 0xffffffff],
-    ["mstatus", 0x300, 0x19aa | mprv | tw | (1 << 19) | (1 << 20) | (1 << 22)],
+    ["mstatus", 0x300, 0x19aa | mprv | sum | tw | (1 << 19) | (1 << 20) | (1 << 22)],
   ] as const)("implements %s WARL/read-write behavior", (_name, address, expected) => {
     const { read, write } = fixture();
     expect(read(address!)).toBe(address === 0x301 ? expected : 0);

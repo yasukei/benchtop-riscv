@@ -23,6 +23,8 @@ import {
   mstatusTvm,
   mstatusTw,
 } from "./csrs.js";
+import { accessFaultCause, pageSize, translateSv32 } from "./sv32.js";
+import type { MemoryAccess } from "./sv32.js";
 
 const budgetStop: StopReason = { kind: "budget" };
 const attemptEpochSize = 2 ** 52;
@@ -161,17 +163,13 @@ export class Hart {
       this.countAttempt();
       return budgetStop;
     }
-    let fetching = true;
     try {
       if ((this.pc & 3) !== 0) throw new Trap(0, this.pc);
-      const word = this.load(this.pc, 4);
-      fetching = false;
+      const word = this.load(this.pc, 4, "fetch");
       this.execute(word);
     } catch (error) {
       if (error instanceof Trap) this.enterTrap(error.cause, error.value);
-      else if (error instanceof BusError) {
-        this.enterTrap(fetching ? 1 : error.access === "load" ? 5 : 7, error.address);
-      } else throw error;
+      else throw error;
     }
     this.countAttempt();
     return budgetStop;
@@ -436,6 +434,7 @@ export class Hart {
           break;
         }
         if (word === 0x10500073 && this.canExecuteSupervisor(mstatusTw)) break;
+        // The walker keeps no cached translations to invalidate.
         if (f.isSfenceVma(word) && this.canExecuteSupervisor(mstatusTvm)) break;
         return this.illegal(word);
       default:
@@ -453,32 +452,74 @@ export class Hart {
     const op = decodeAtomicOp(word);
     if (op === undefined) return this.illegal(word);
 
-    const reserved = this.reservation === address;
+    const reserved = this.reservation;
     if (op === "sc.w") this.reservation = undefined;
     if ((address & 3) !== 0) throw new Trap(op === "lr.w" ? 4 : 6, address);
 
+    const access = op === "lr.w" ? "load" : "store";
+    const privilege = this.pagedPrivilege(access);
+    const physical = privilege === undefined ? address : this.translate(address, access, privilege);
     if (op === "lr.w") {
-      const old = this.load(address, 4);
-      this.reservation = address;
+      const old = this.loadPhysical(physical, 4, address, access);
+      this.reservation = physical;
       return old;
     }
-    if (op === "sc.w" && !reserved) return 1;
+    if (op === "sc.w") {
+      if (reserved !== physical) return 1;
+      this.storePhysical(physical, 4, source, address);
+      return 0;
+    }
+    const old = this.loadPhysical(physical, 4, address, access) | 0;
+    this.storePhysical(physical, 4, atomicResult(op, old, source), address);
+    return old;
+  }
 
-    try {
-      if (op === "sc.w") {
-        this.store(address, 4, source);
-        return 0;
+  private pagedPrivilege(access: MemoryAccess): 0 | 1 | undefined {
+    if (this.csrs.satp === 0) return undefined;
+    const status = this.csrs.mstatus;
+    let privilege = this.privilege;
+    if (privilege === 3 && access !== "fetch" && (status & mstatusMprv) !== 0) {
+      privilege = ((status & mstatusMpp) >>> 11) as Privilege;
+    }
+    return privilege === 3 ? undefined : privilege;
+  }
+
+  private translate(address: number, access: MemoryAccess, privilege: 0 | 1): number {
+    return translateSv32(this.bus, this.csrs.satp, this.csrs.mstatus, privilege, address, access);
+  }
+
+  private load(address: number, size: AccessSize, access: "fetch" | "load" = "load"): number {
+    const privilege = this.pagedPrivilege(access);
+    if (privilege === undefined) return this.loadPhysical(address, size, address, access);
+    if ((address & (pageSize - 1)) + size > pageSize) {
+      let value = 0;
+      for (let byte = 0; byte < size; byte++) {
+        value |= this.load((address + byte) >>> 0, 1, access) << (8 * byte);
       }
-      const old = this.load(address, 4) | 0;
-      this.store(address, 4, atomicResult(op, old, source));
-      return old;
-    } catch (error) {
-      if (error instanceof BusError) throw new Trap(7, error.address);
-      throw error;
+      return value >>> 0;
+    }
+    return this.loadPhysical(this.translate(address, access, privilege), size, address, access);
+  }
+
+  private store(address: number, size: AccessSize, value: number): void {
+    const privilege = this.pagedPrivilege("store");
+    if (privilege === undefined) {
+      this.storePhysical(address, size, value, address);
+    } else if ((address & (pageSize - 1)) + size > pageSize) {
+      for (let byte = 0; byte < size; byte++) {
+        this.store((address + byte) >>> 0, 1, value >>> (8 * byte));
+      }
+    } else {
+      this.storePhysical(this.translate(address, "store", privilege), size, value, address);
     }
   }
 
-  private load(address: number, size: AccessSize): number {
+  private loadPhysical(
+    address: number,
+    size: AccessSize,
+    virtualAddress: number,
+    access: MemoryAccess,
+  ): number {
     const ram = this.ram;
     const offset = ram === undefined ? -1 : address - ram.base;
     if (ram !== undefined && offset >= 0 && offset + size <= ram.bytes.length) {
@@ -488,10 +529,20 @@ export class Hart {
       if (size === 4) value |= (bytes[offset + 2]! << 16) | (bytes[offset + 3]! << 24);
       return value >>> 0;
     }
-    return this.bus.load(address, size);
+    try {
+      return this.bus.load(address, size);
+    } catch (error) {
+      if (error instanceof BusError) throw new Trap(accessFaultCause[access], virtualAddress);
+      throw error;
+    }
   }
 
-  private store(address: number, size: AccessSize, value: number): void {
+  private storePhysical(
+    address: number,
+    size: AccessSize,
+    value: number,
+    virtualAddress: number,
+  ): void {
     const ram = this.ram;
     const offset = ram === undefined ? -1 : address - ram.base;
     if (ram !== undefined && offset >= 0 && offset + size <= ram.bytes.length) {
@@ -504,7 +555,16 @@ export class Hart {
       }
       return;
     }
-    this.bus.store(address, size, size === 4 ? value >>> 0 : value & (size === 1 ? 0xff : 0xffff));
+    try {
+      this.bus.store(
+        address,
+        size,
+        size === 4 ? value >>> 0 : value & (size === 1 ? 0xff : 0xffff),
+      );
+    } catch (error) {
+      if (error instanceof BusError) throw new Trap(accessFaultCause.store, virtualAddress);
+      throw error;
+    }
   }
 
   private canExecuteSupervisor(statusMask: number): boolean {

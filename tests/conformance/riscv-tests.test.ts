@@ -102,7 +102,7 @@ const suites = {
   },
   "rv32si-p": {
     expected: ["csr", "dirty", "ma_fetch", "sbreak", "scall", "wfi"],
-    excluded: { dirty: "needs Sv32 translation (M3)" },
+    excluded: {},
   },
 } satisfies Record<string, Suite>;
 
@@ -173,7 +173,7 @@ describe("riscv-tests fixture lists", () => {
     checkFixtureList(files);
   });
 
-  it.each(Object.entries(suites))(
+  it.each(Object.entries<Suite>(suites))(
     "%s has sorted, unique names and documented exclusions",
     (_suite, { expected, excluded }) => {
       expect(expected).toEqual([...new Set(expected)].sort());

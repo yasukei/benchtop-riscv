@@ -9,12 +9,12 @@ the current release, see [ISA support](isa-support.md) and the [changelog](../CH
 
 ## Goals by milestone
 
-| Milestone | Scope                                                                                          | Done when                                                                               |
-| --------- | ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| M0        | Repository scaffold, ADRs, CI                                                                  | `typecheck`, `lint`, `test`, `build` and e2e pass                                       |
-| M1        | RV32I, minimal M-mode traps and CSRs, ELF loader, HTIF, test board, CLI runner, minimal web UI | all `rv32ui-p-*` riscv-tests pass                                                       |
-| M2        | RV32IMA, Zicsr, Zicntr, M/S/U privilege modes, trap delegation, interrupts, CLINT              | `rv32um-p-*`, `rv32ua-p-*`, `rv32mi-p-*`, `rv32si-p-*` except `rv32si-p-dirty` pass     |
-| M3        | Sv32 MMU, PLIC, UART, device tree, virt board, terminal UI                                     | `rv32ui-v-*` and `rv32si-p-dirty` pass. OpenSBI + Linux boots to a shell in the browser |
+| Milestone | Scope                                                                                          | Done when                                                                                                  |
+| --------- | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| M0        | Repository scaffold, ADRs, CI                                                                  | `typecheck`, `lint`, `test`, `build` and e2e pass                                                          |
+| M1        | RV32I, minimal M-mode traps and CSRs, ELF loader, HTIF, test board, CLI runner, minimal web UI | all `rv32ui-p-*` riscv-tests pass                                                                          |
+| M2        | RV32IMA, Zicsr, Zicntr, M/S/U privilege modes, trap delegation, interrupts, CLINT              | `rv32um-p-*`, `rv32ua-p-*`, `rv32mi-p-*`, `rv32si-p-*` except `rv32si-p-dirty` pass                        |
+| M3        | Sv32 MMU, PLIC, UART, device tree, virt board, terminal UI                                     | `rv32si-p-dirty` passes (complete). `rv32ui-v-*` pass and OpenSBI + Linux boots to a shell in the browser. |
 
 Each milestone is tracked by a parent issue with sub-issues.
 
@@ -66,6 +66,8 @@ direction is enforced by dependency-cruiser (`.dependency-cruiser.js`); see
 - The hart sees physical memory through the `Bus` interface in `core`. RAM gets a fast path
   (direct typed-array access) so that ordinary loads and stores do not go through dynamic
   dispatch; MMIO devices go through the bus.
+- For Sv32, the hart walks page tables through the physical bus and uses the resulting physical
+  address for the RAM window or bus access. Page-table changes are visible on the next walk.
 - Synchronous traps are raised by throwing a trap object inside the hart and caught in the execution
   loop. Traps are rare compared to instructions, so this keeps the common path simple.
 - The CLINT drives the hart's pending bits through an interrupt-source interface defined

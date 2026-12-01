@@ -85,13 +85,13 @@ describe("supervisor CSRs", () => {
   it("masks status fields and aliases only the supervisor fields", () => {
     const { read, write } = fixture();
     const machineBits = (3 << 11) | mprv | tvm | tw | tsr;
-    const supervisorBits = sieBit | spie | spp | mxr;
+    const supervisorBits = sieBit | spie | spp | sum | mxr;
 
-    write(status, machineBits | supervisorBits | sum);
+    write(status, machineBits | supervisorBits);
     expect(read(status)).toBe(machineBits | supervisorBits);
     expect(read(sstatus)).toBe(supervisorBits);
     write(sstatus, sum);
-    expect(read(status)).toBe(machineBits);
+    expect(read(status)).toBe(machineBits | sum);
     write(sstatus, -1);
     expect(read(status)).toBe(machineBits | supervisorBits);
   });
@@ -101,7 +101,7 @@ describe("supervisor CSRs", () => {
     write(medeleg, -1);
     write(mideleg, -1);
     write(mip, -1);
-    expect(read(medeleg)).toBe(0x3ff);
+    expect(read(medeleg)).toBe(0xb3ff);
     expect(read(mideleg)).toBe(supervisorPending);
 
     const state = [
@@ -122,11 +122,15 @@ describe("supervisor CSRs", () => {
     }
   });
 
-  it("keeps satp in Bare when Sv32 is requested", () => {
-    const { read, write, enter } = fixture();
-    enter("S");
-    write(satp, 0);
+  it("retains the Sv32 root PPN, masks ASID bits and resets to Bare", () => {
+    const { hart, read, write } = fixture();
+    write(satp, -1);
+    expect(read(satp)).toBe(0x803f_ffff);
+    write(satp, 0x7fff_ffff);
+    expect(read(satp)).toBe(0);
     write(satp, 0x8040_0123);
+    expect(read(satp)).toBe(0x8000_0123);
+    hart.reset(workPc);
     expect(read(satp)).toBe(0);
   });
 

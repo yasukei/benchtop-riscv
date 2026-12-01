@@ -1,0 +1,394 @@
+import { BusError } from "@benchtop-riscv/core";
+import { describe, expect, it, vi } from "vitest";
+import { encodeI, encodeR, encodeS } from "./encoding.test-support.js";
+import { Hart } from "./hart.js";
+import { FakeBus } from "./hart.test-support.js";
+
+const valid = 1;
+const read = 1 << 1;
+const write = 1 << 2;
+const execute = 1 << 3;
+const user = 1 << 4;
+const accessed = 1 << 6;
+const dirty = 1 << 7;
+const sum = 1 << 18;
+const mxr = 1 << 19;
+const mprv = 1 << 17;
+
+const machinePc = 0x1000;
+const mtvec = 0x1100;
+const root = 0x2000;
+const codeTable = 0x3000;
+const dataTable = 0x4000;
+const code = 0x8040_1080;
+const codePhysical = 0x5080;
+const stvec = code + 0x100;
+const data = 0xc0c0_20a0;
+const dataPhysical = 0x60a0;
+const sparePage = 0x8000;
+const unmappedPage = 0x9000;
+const aboveBus = 0x1_0000_0000;
+
+const nop = encodeI(0x13, 0, 0, 0, 0);
+const lw = encodeI(0x03, 2, 3, 1, 0);
+const sw = encodeS(2, 1, 2, 0);
+const lr = encodeR(0x2f, 2, 0x02 << 2, 3, 1, 0);
+const sc = encodeR(0x2f, 2, 0x03 << 2, 3, 1, 2);
+const amo = encodeR(0x2f, 2, 0x00 << 2, 3, 1, 2);
+const source = 0x1234_5678;
+
+const rootPte = (address: number) => root + (address >>> 22) * 4;
+const leafPte = (table: number, address: number) => table + ((address >>> 12) & 0x3ff) * 4;
+const codePte = leafPte(codeTable, code);
+const dataPte = leafPte(dataTable, data);
+
+function fixture(codeFlags = execute, direct = true) {
+  const bus = new FakeBus(machinePc, 0x8000);
+  const hart = new Hart(bus, direct ? bus : undefined);
+  const wordAt = (address: number) => bus.view.getUint32(address - bus.base, true);
+  const put = (address: number, value: number) =>
+    bus.view.setUint32(address - bus.base, value, true);
+  const pte = (address: number, target: number, flags: number) =>
+    put(address, Math.floor(target / 4096) * 1024 + flags);
+  const machine = (instruction: number, address = 0) => {
+    put(machinePc, instruction);
+    hart.pc = machinePc;
+    hart.x[1] = address;
+    hart.x[2] = source;
+    hart.step();
+  };
+  const csr = (address: number, value: number) => machine(encodeI(0x73, 1, 0, 1, address), value);
+  const enter = (privilege: "S" | "U", flags = 0) => {
+    csr(0x341, code);
+    csr(0x300, (privilege === "S" ? 1 << 11 : 0) | flags);
+    machine(0x30200073); // mret
+    expect(hart.pc).toBe(code);
+  };
+  const guest = (instruction: number, address = data) => {
+    put(codePhysical, instruction);
+    hart.pc = code;
+    hart.x[1] = address;
+    hart.x[2] = source;
+    hart.step();
+  };
+  const expectTrap = (destination: "M" | "S", epc: number, cause: number, value: number) => {
+    const [pc, physical, firstCsr] =
+      destination === "S" ? [stvec, codePhysical + 0x100, 0x141] : [mtvec, mtvec, 0x341];
+    expect(hart.pc).toBe(pc);
+    for (let i = 0; i < 3; i++) {
+      put(physical + 4 * i, encodeI(0x73, 2, 28 + i, 0, firstCsr + i));
+    }
+    hart.run(3);
+    expect(hart.pc).toBe(pc + 12);
+    expect([...hart.x.slice(28, 31)].map((register) => register >>> 0)).toEqual([
+      epc,
+      cause,
+      value,
+    ]);
+  };
+
+  hart.reset(machinePc);
+  csr(0x305, mtvec);
+  csr(0x105, stvec);
+  csr(0x180, 0x8000_0000 + root / 4096);
+  pte(rootPte(code), codeTable, valid);
+  pte(rootPte(data), dataTable, valid);
+  pte(codePte, codePhysical, valid | codeFlags);
+  pte(dataPte, dataPhysical, valid | read | write);
+  put(dataPhysical, 21);
+  return { hart, bus, wordAt, put, pte, csr, enter, machine, guest, expectTrap };
+}
+
+describe("Sv32 translation", () => {
+  it.each([true, false])(
+    "translates 4 KiB pages and updates A/D bits with direct RAM=%s",
+    (direct) => {
+      const { hart, wordAt, enter, guest } = fixture(execute, direct);
+      const initialCodePte = wordAt(codePte);
+      const initialDataPte = wordAt(dataPte);
+      enter("S");
+
+      guest(lw);
+      expect(hart.pc).toBe(code + 4);
+      expect(hart.x[3]).toBe(21);
+      expect(wordAt(codePte)).toBe(initialCodePte | accessed);
+      expect(wordAt(dataPte)).toBe(initialDataPte | accessed);
+
+      guest(sw);
+      expect(hart.pc).toBe(code + 4);
+      expect(wordAt(dataPhysical)).toBe(source);
+      expect(wordAt(dataPte)).toBe(initialDataPte | accessed | dirty);
+    },
+  );
+
+  it("uses the low virtual VPN and byte offset for a 4 MiB megapage", () => {
+    const { hart, put, pte, enter, guest } = fixture();
+    const address = 0xc0c0_70a0;
+    pte(rootPte(address), 0, valid | read);
+    put(0x70a0, 47);
+    enter("S");
+
+    guest(lw, address);
+    expect(hart.pc).toBe(code + 4);
+    expect(hart.x[3]).toBe(47);
+  });
+
+  it("uses the current PTE after sfence.vma", () => {
+    const { hart, pte, put, enter, guest } = fixture();
+    enter("S");
+    guest(lw);
+    expect(hart.x[3]).toBe(21);
+
+    put(sparePage + 0xa0, 47);
+    pte(dataPte, sparePage, valid | read);
+    guest(0x12000073); // sfence.vma
+    expect(hart.pc).toBe(code + 4);
+    guest(lw);
+    expect(hart.x[3]).toBe(47);
+  });
+
+  it("translates both pages of a misaligned load and store", () => {
+    const { hart, bus, pte, enter, guest } = fixture();
+    const boundary = ((data & ~0xfff) + 0x1000) >>> 0;
+    const physicalEnd = 0x6fff - bus.base;
+    const physicalStart = sparePage - bus.base;
+    pte(leafPte(dataTable, boundary), sparePage, valid | read | write);
+    bus.bytes[physicalEnd] = 0x44;
+    bus.bytes.set([0x33, 0x22, 0x11], physicalStart);
+    enter("S");
+
+    guest(lw, boundary - 1);
+    expect(hart.x[3]).toBe(0x1122_3344);
+    guest(sw, boundary - 1);
+    expect(hart.pc).toBe(code + 4);
+    expect(bus.bytes[physicalEnd]).toBe(0x78);
+    expect([...bus.bytes.subarray(physicalStart, physicalStart + 3)]).toEqual([0x56, 0x34, 0x12]);
+  });
+
+  it("reports the virtual byte on the second page that faults", () => {
+    const { enter, guest, expectTrap } = fixture();
+    const boundary = ((data & ~0xfff) + 0x1000) >>> 0;
+    enter("S");
+    guest(lw, boundary - 1);
+    expectTrap("M", code, 13, boundary);
+  });
+});
+
+describe("Sv32 permissions", () => {
+  it.each([
+    ["S", lw, valid | read | user, 0, 13],
+    ["S", sw, valid | read | write | user, 0, 15],
+    ["S", lw, valid | read | user, sum, undefined],
+    ["S", sw, valid | read | write | user, sum, undefined],
+    ["U", lw, valid | read, sum, 13],
+    ["U", lw, valid | read | user, 0, undefined],
+    ["S", lw, valid | execute, 0, 13],
+    ["S", lw, valid | execute, mxr, undefined],
+    ["S", sw, valid | execute, mxr, 15],
+  ] as const)(
+    "checks %s data instruction %i with PTE flags %i and status %i",
+    (mode, word, flags, status, cause) => {
+      const { hart, pte, wordAt, enter, guest, expectTrap } = fixture(
+        execute | (mode === "U" ? user : 0),
+      );
+      pte(dataPte, dataPhysical, flags);
+      const initialPte = wordAt(dataPte);
+      enter(mode, status);
+
+      guest(word);
+      if (cause !== undefined) {
+        expectTrap("M", code, cause, data);
+        expect(wordAt(dataPhysical)).toBe(21);
+        expect(wordAt(dataPte)).toBe(initialPte);
+      } else {
+        expect(hart.pc).toBe(code + 4);
+        if (word === sw) expect(wordAt(dataPhysical)).toBe(source);
+        else expect(hart.x[3]).toBe(21);
+      }
+    },
+  );
+
+  it.each([
+    ["S", execute | user, sum],
+    ["S", read, mxr],
+    ["U", execute, sum],
+  ] as const)(
+    "rejects %s instruction fetch with PTE flags %i and status %i",
+    (mode, flags, status) => {
+      const { enter, guest, expectTrap } = fixture(flags);
+      enter(mode, status);
+      guest(nop);
+      expectTrap("M", code, 12, code);
+    },
+  );
+
+  it.each([
+    ["S", 1 << 11, 0],
+    ["U", 0, user],
+  ] as const)(
+    "uses MPP=%s for MPRV data accesses and fetches instructions in M-mode",
+    (_mode, mpp, pageFlags) => {
+      const { hart, pte, wordAt, csr, machine } = fixture();
+      pte(dataPte, dataPhysical, valid | read | write | pageFlags);
+      csr(0x300, mprv | mpp);
+
+      machine(lw, data);
+      expect(hart.pc).toBe(machinePc + 4);
+      expect(hart.x[3]).toBe(21);
+      machine(sw, data);
+      expect(hart.pc).toBe(machinePc + 4);
+      expect(wordAt(dataPhysical)).toBe(source);
+    },
+  );
+
+  it("keeps a fault from an MPRV access in M-mode with page-fault delegation enabled", () => {
+    const { put, csr, machine, expectTrap } = fixture();
+    put(dataPte, 0);
+    csr(0x302, 1 << 13);
+    csr(0x300, mprv | (1 << 11));
+    machine(lw, data);
+    expectTrap("M", machinePc, 13, data);
+  });
+});
+
+describe("Sv32 traps", () => {
+  const accessCases = [
+    ["fetch", nop, 12, 1],
+    ["load", lw, 13, 5],
+    ["store", sw, 15, 7],
+    ["LR", lr, 13, 5],
+    ["SC", sc, 15, 7],
+    ["AMO", amo, 15, 7],
+  ] as const;
+
+  describe.each(accessCases)("%s", (access, word, pageCause, busCause) => {
+    const epc = access === "fetch" ? data : code;
+    const attempt = ({ hart, guest }: ReturnType<typeof fixture>) => {
+      if (access === "fetch") {
+        hart.pc = data;
+        hart.step();
+      } else {
+        guest(word);
+      }
+    };
+
+    it.each(["M", "S"] as const)("reports an invalid PTE to %s-mode", (destination) => {
+      const f = fixture();
+      f.put(dataPte, 0);
+      if (destination === "S") f.csr(0x302, 1 << pageCause);
+      f.enter("S");
+      const retired = f.hart.instret;
+      f.hart.x[3] = 99;
+      attempt(f);
+      expect(f.hart.instret).toBe(retired);
+      expect(f.hart.x[3]).toBe(99);
+      f.expectTrap(destination, epc, pageCause, data);
+    });
+
+    it("reports a failed page-table read with the original access cause and address", () => {
+      const f = fixture();
+      f.pte(rootPte(data), unmappedPage, valid);
+      f.enter("S");
+      attempt(f);
+      expect(f.bus.loads).toContainEqual({
+        address: leafPte(unmappedPage, data),
+        size: 4,
+        kind: "page-table",
+      });
+      f.expectTrap("M", epc, busCause, data);
+    });
+
+    it.each(["non-leaf", "leaf"] as const)(
+      "rejects a %s PPN above the bus address width",
+      (level) => {
+        const f = fixture();
+        if (level === "non-leaf") f.pte(rootPte(data), aboveBus + dataTable, valid);
+        else f.pte(dataPte, aboveBus + dataPhysical, valid | read | write | execute);
+        f.enter("S");
+        attempt(f);
+        if (level === "non-leaf") {
+          expect(f.bus.loads).not.toContainEqual({ address: dataPte, size: 4, kind: "page-table" });
+        }
+        f.expectTrap("M", epc, busCause, data);
+      },
+    );
+  });
+
+  it("rejects a root PPN above the bus address width without reading its low alias", () => {
+    const { hart, bus, csr, enter, expectTrap } = fixture();
+    csr(0x180, 0x8000_0000 + (aboveBus + root) / 4096);
+    enter("S");
+    hart.step();
+    expect(bus.loads).toEqual([]);
+    expectTrap("M", code, 1, code);
+  });
+
+  it.each([
+    ["misaligned megapage", rootPte(data), dataPhysical, valid | read],
+    ["write-only PTE", dataPte, dataPhysical, valid | write],
+    ["pointer at last level", dataPte, dataTable, valid],
+    ["non-leaf with A set", rootPte(data), dataTable, valid | accessed],
+  ] as const)("rejects a %s", (_name, address, target, flags) => {
+    const { pte, enter, guest, expectTrap } = fixture();
+    pte(address, target, flags);
+    enter("S");
+    guest(lw);
+    expectTrap("M", code, 13, data);
+  });
+
+  it("reports an A/D update failure as the original access fault", () => {
+    const { bus, wordAt, enter, guest, expectTrap } = fixture();
+    const initialPte = wordAt(dataPte);
+    enter("S");
+    guest(nop); // Set the instruction PTE's A bit before blocking the update.
+    const failStore = vi.spyOn(bus, "store").mockImplementation((address) => {
+      throw new BusError(address, "store");
+    });
+    guest(lw);
+    expect(failStore).toHaveBeenCalledWith(dataPte, 4, initialPte | accessed, "page-table");
+    expect(wordAt(dataPte)).toBe(initialPte);
+    expectTrap("M", code, 5, data);
+  });
+
+  it("reports the virtual address when the translated AMO read faults", () => {
+    const { pte, enter, guest, expectTrap } = fixture();
+    pte(dataPte, unmappedPage, valid | read | write | accessed | dirty);
+    enter("S");
+    guest(amo);
+    expectTrap("M", code, 7, data);
+  });
+});
+
+describe("Sv32 word atomics", () => {
+  it("uses the physical word for LR/SC reservations and the AMO data access", () => {
+    const { hart, pte, wordAt, enter, guest } = fixture();
+    const alias = data + 0x1000;
+    pte(leafPte(dataTable, alias), dataPhysical, valid | read | write);
+    enter("S");
+
+    guest(lr);
+    expect(hart.x[3]).toBe(21);
+    expect(wordAt(dataPte) & (accessed | dirty)).toBe(accessed);
+    guest(sc, alias);
+    expect(hart.x[3]).toBe(0);
+    expect(wordAt(dataPhysical)).toBe(source);
+    expect(wordAt(leafPte(dataTable, alias)) & (accessed | dirty)).toBe(accessed | dirty);
+    guest(amo);
+    expect(hart.x[3]).toBe(source);
+    expect(wordAt(dataPhysical)).toBe(source * 2);
+    expect(wordAt(dataPte) & (accessed | dirty)).toBe(accessed | dirty);
+  });
+
+  it("fails SC when the same virtual address maps a different physical word", () => {
+    const { hart, pte, wordAt, enter, guest } = fixture();
+    enter("S");
+    guest(lr);
+
+    pte(dataPte, sparePage, valid | read | write);
+    guest(0x12000073); // sfence.vma
+    guest(sc);
+    expect(hart.x[3]).toBe(1);
+    expect(wordAt(sparePage + 0xa0)).toBe(0);
+    expect(wordAt(dataPhysical)).toBe(21);
+  });
+});

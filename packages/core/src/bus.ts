@@ -1,6 +1,9 @@
 /** Width of a single memory access in bytes. */
 export type AccessSize = 1 | 2 | 4;
 
+/** Identifies an implicit page-table read or update. */
+export type BusAccessKind = "page-table";
+
 /**
  * A memory-mapped device. Offsets are relative to the device's base address and are always
  * within `[0, size)`. Values are unsigned 32-bit integers (`>>> 0`); a load of 1 or 2 bytes
@@ -23,14 +26,16 @@ export interface RamWindow {
  * The physical address space seen by a hart. Addresses are unsigned 32-bit integers
  * (`>>> 0`); any other number is not decoded and throws {@link BusError}.
  * An access that no device decodes also throws {@link BusError}; the hart turns it into
- * an access-fault trap.
+ * an access-fault trap. A `"page-table"` access must throw before touching a mapped
+ * device that does not provide page-table memory. A bus backed entirely by RAM
+ * can handle both kinds of access identically.
  */
 export interface Bus {
-  load(address: number, size: AccessSize): number;
-  store(address: number, size: AccessSize, value: number): void;
+  load(address: number, size: AccessSize, kind?: BusAccessKind): number;
+  store(address: number, size: AccessSize, value: number, kind?: BusAccessKind): void;
 }
 
-/** Thrown by a {@link Bus} for an access that no device decodes. */
+/** Thrown by a {@link Bus} for an access it cannot service. */
 export class BusError extends Error {
   constructor(
     readonly address: number,
