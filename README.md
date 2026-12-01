@@ -5,6 +5,10 @@ modes, and finally to booting Linux in the browser. See [the architecture](docs/
 for the milestones and the package layout, and [the ADRs](docs/adr/README.md) for design
 decisions.
 
+Try the latest release at <https://yasukei.github.io/benchtop-riscv/>: load a bare-metal
+RV32I ELF, then run or step it and watch the registers. See the [changelog](CHANGELOG.md)
+for what each release contains.
+
 ## Development
 
 Requirements: Node.js 26 or later (the CI major is pinned in `.node-version`) and pnpm (the

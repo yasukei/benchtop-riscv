@@ -8,6 +8,12 @@ Until 1.0.0, any release may break compatibility.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-01
+
+First release (Milestone 1). Bare-metal RV32I programs run on a test board with minimal
+machine-mode support, from a Node CLI and in the browser, and all 42 pinned `rv32ui-p`
+riscv-tests pass. The web app is published at <https://yasukei.github.io/benchtop-riscv/>.
+
 ### Added
 
 - Browser ELF controls for run, pause, step and reset, with status, register changes and current instruction disassembly.
@@ -23,4 +29,5 @@ Until 1.0.0, any release may break compatibility.
 - Physical address bus and little-endian RAM with a direct-access window for the hart.
 - Web app shell that starts the machine Worker and shows its connection status.
 
-[Unreleased]: https://github.com/yasukei/benchtop-riscv/commits/main
+[Unreleased]: https://github.com/yasukei/benchtop-riscv/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/yasukei/benchtop-riscv/releases/tag/v0.1.0

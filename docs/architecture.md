@@ -4,6 +4,10 @@ benchtop-riscv is a browser-based RISC-V emulator. A user loads a guest program 
 file, and later a firmware + kernel image), runs it, watches its console and inspects the
 hart state, all inside the browser.
 
+This document describes the target design across milestones M0–M3, not only what is built
+so far. For what the current release implements, see [ISA support](isa-support.md) and the
+[changelog](../CHANGELOG.md).
+
 ## Goals by milestone
 
 | Milestone | Scope                                                                                          | Done when                                                          |
