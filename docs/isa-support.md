@@ -1,9 +1,10 @@
 # ISA support
 
-The hart executes RV32IMA, Zicsr and `fence.i` (Zifencei) in M-, S- and U-mode.
-Reset starts in M-mode. Traps and interrupts can be delegated to S-mode. Address
-translation is Bare, and PMP CSRs store configuration without enforcing it.
-Zicntr provides cycle, instruction-retirement and time counters.
+In 0.2.0, the single hart executes RV32IMA, Zicsr and `fence.i` (Zifencei) with
+M-, S- and U-mode support. Reset starts in M-mode, and eligible exceptions and
+interrupts can be delegated to S-mode. Address translation is Bare, and PMP CSRs
+store configuration without enforcing it. Zicntr provides cycle and
+instruction-retirement counters and exposes the test board's CLINT clock.
 
 ## Conformance
 
@@ -215,9 +216,10 @@ resets `mtimecmp` to all ones. A rejected load preserves the CLINT state.
 
 ## Execution budget
 
-`reset(pc)` clears the integer registers, mutable CSRs and retired-instruction
-counter, resets the device clock and interrupt lines, sets M-mode, and normalizes
-the PC to an unsigned 32-bit value. `run(budget)` accepts a nonnegative safe integer.
+`reset(pc)` clears the integer registers, mutable CSRs, retired-instruction counter,
+device attempt count, pending interrupt lines and interrupt deadlines. It sets M-mode
+and normalizes the PC to an unsigned 32-bit value.
+`run(budget)` accepts a nonnegative safe integer.
 Each retired instruction, synchronous exception and interrupt entry consumes one unit.
 It returns `budget` after exactly that many attempts. A zero budget does nothing.
 `step()` performs one attempt and returns `budget`. The host-visible

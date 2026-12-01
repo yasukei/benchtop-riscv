@@ -1,6 +1,6 @@
 {
   "name": "@benchtop-riscv/machine",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Boards that wire a hart, devices and loaders together.",
   "type": "module",
