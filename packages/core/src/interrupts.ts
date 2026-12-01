@@ -2,10 +2,16 @@
 export const MachineInterrupt = { MSIP: 3, MTIP: 7, MEIP: 11 } as const;
 export type MachineInterrupt = (typeof MachineInterrupt)[keyof typeof MachineInterrupt];
 
+/** Supervisor interrupt cause codes and bit positions in mie and mip. */
+export const SupervisorInterrupt = { SSIP: 1, STIP: 5, SEIP: 9 } as const;
+
+/** Pending lines that can be driven by a device. */
+export type InterruptLine = MachineInterrupt | typeof SupervisorInterrupt.SEIP;
+
 /** The hart connection owned by one interrupt source. */
 export interface InterruptSource {
   /** Set or clear this source's contribution to a pending line. */
-  setPending(line: MachineInterrupt, pending: boolean): void;
+  setPending(line: InterruptLine, pending: boolean): void;
   /** Completed budget units since hart reset. MMIO sees the count at attempt start. */
   getAttemptCount(): bigint;
   /** Replace the one-shot deadline, or cancel it with undefined. */

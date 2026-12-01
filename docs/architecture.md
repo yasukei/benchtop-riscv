@@ -10,12 +10,12 @@ so far. For what the current release implements, see [ISA support](isa-support.m
 
 ## Goals by milestone
 
-| Milestone | Scope                                                                                          | Done when                                                          |
-| --------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| M0        | Repository scaffold, ADRs, CI                                                                  | `typecheck`, `lint`, `test`, `build` and e2e pass                  |
-| M1        | RV32I, minimal M-mode traps and CSRs, ELF loader, HTIF, test board, CLI runner, minimal web UI | all `rv32ui-p-*` riscv-tests pass                                  |
-| M2        | M and A extensions, full Zicsr, M/S/U privilege modes, exceptions and interrupts, CLINT        | `rv32um-p-*`, `rv32ua-p-*`, `rv32mi-p-*`, `rv32si-p-*` pass        |
-| M3        | Sv32 MMU, PLIC, UART, device tree, virt board, terminal UI                                     | `rv32ui-v-*` pass; OpenSBI + Linux boots to a shell in the browser |
+| Milestone | Scope                                                                                          | Done when                                                                               |
+| --------- | ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| M0        | Repository scaffold, ADRs, CI                                                                  | `typecheck`, `lint`, `test`, `build` and e2e pass                                       |
+| M1        | RV32I, minimal M-mode traps and CSRs, ELF loader, HTIF, test board, CLI runner, minimal web UI | all `rv32ui-p-*` riscv-tests pass                                                       |
+| M2        | M and A extensions, full Zicsr, M/S/U privilege modes, exceptions and interrupts, CLINT        | `rv32um-p-*`, `rv32ua-p-*`, `rv32mi-p-*`, `rv32si-p-*` except `rv32si-p-dirty` pass     |
+| M3        | Sv32 MMU, PLIC, UART, device tree, virt board, terminal UI                                     | `rv32ui-v-*` and `rv32si-p-dirty` pass. OpenSBI + Linux boots to a shell in the browser |
 
 Each milestone is tracked by a parent issue with sub-issues.
 

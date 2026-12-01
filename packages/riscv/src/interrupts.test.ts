@@ -117,20 +117,23 @@ describe("machine interrupts", () => {
     expect(readTrapState(hart, bus)).toMatchObject({ mcause: 11, mepc: bus.base + 8 });
   });
 
-  it.each([1, 2, 3, 5, 6, 7])("ignores mip writes with CSR funct3=%i", (op) => {
-    const sourceReg = op >= 5 ? 8 : 1;
-    const { hart, bus } = program([csr(0x344, op, 2, sourceReg), readCsr(0x344, 3)]);
-    const source = hart.connectInterruptSource(vi.fn());
-    hart.x[1] = -1;
-    if (op === 3 || op === 7) source.setPending(MSIP, true);
-    source.setPending(MTIP, true);
-    source.setPending(MEIP, true);
-    const pending = op === 3 || op === 7 ? enableAll : enableAll & ~(1 << MSIP);
-    hart.run(2);
-    expect(hart.pc).toBe(bus.base + 8);
-    expect(hart.x[2]).toBe(pending);
-    expect(hart.x[3]).toBe(pending);
-  });
+  it.each([1, 2, 3, 5, 6, 7])(
+    "preserves machine pending bits on mip writes with CSR funct3=%i",
+    (op) => {
+      const sourceReg = op >= 5 ? 8 : 1;
+      const { hart, bus } = program([csr(0x344, op, 2, sourceReg), readCsr(0x344, 3)]);
+      const source = hart.connectInterruptSource(vi.fn());
+      hart.x[1] = enableAll;
+      if (op === 3 || op === 7) source.setPending(MSIP, true);
+      source.setPending(MTIP, true);
+      source.setPending(MEIP, true);
+      const pending = op === 3 || op === 7 ? enableAll : enableAll & ~(1 << MSIP);
+      hart.run(2);
+      expect(hart.pc).toBe(bus.base + 8);
+      expect(hart.x[2]).toBe(pending);
+      expect(hart.x[3]).toBe(pending);
+    },
+  );
 });
 
 describe("device attempt clock and deadlines", () => {

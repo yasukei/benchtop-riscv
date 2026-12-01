@@ -40,6 +40,7 @@ const csrNames: Readonly<Record<number, string>> = {
   0x100: "sstatus",
   0x104: "sie",
   0x105: "stvec",
+  0x106: "scounteren",
   0x140: "sscratch",
   0x141: "sepc",
   0x142: "scause",
@@ -221,8 +222,12 @@ export function disassemble(word: number, pc?: number): string {
     case "ecall":
     case "ebreak":
     case "mret":
+    case "sret":
     case "wfi":
       return i.op;
+    case "sfence.vma":
+      if (i.rs2 !== 0) return `sfence.vma\t${reg(i.rs1)},${reg(i.rs2)}`;
+      return i.rs1 === 0 ? "sfence.vma" : `sfence.vma\t${reg(i.rs1)}`;
     case "csrrw":
     case "csrrs":
     case "csrrc":

@@ -7,6 +7,7 @@ export const rs2 = (word: number): number => (word >>> 20) & 0x1f;
 export const funct7 = (word: number): number => word >>> 25;
 export const csr = (word: number): number => word >>> 20;
 export const shamt = rs2;
+export const isSfenceVma = (word: number): boolean => (word & 0xfe007fff) === 0x12000073;
 export const pred = (word: number): number => (word >>> 24) & 0xf;
 export const succ = (word: number): number => (word >>> 20) & 0xf;
 

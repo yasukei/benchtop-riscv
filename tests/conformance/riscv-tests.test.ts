@@ -102,7 +102,7 @@ const suites = {
   },
   "rv32si-p": {
     expected: ["csr", "dirty", "ma_fetch", "sbreak", "scall", "wfi"],
-    excluded: { dirty: "Needs Sv32 translation (M3)" },
+    excluded: { dirty: "needs Sv32 translation (M3)" },
   },
 } satisfies Record<string, Suite>;
 
@@ -111,6 +111,7 @@ const enabledSuites: readonly (keyof typeof suites)[] = [
   "rv32um-p",
   "rv32ua-p",
   "rv32mi-p",
+  "rv32si-p",
 ];
 const fixtureDirectory = new URL("../fixtures/riscv-tests/", import.meta.url);
 const metadata = ["LICENSE", "README.md", "toolchain.txt"];

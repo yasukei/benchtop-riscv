@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BusError, MachineInterrupt } from "@benchtop-riscv/core";
+import type { InterruptLine } from "@benchtop-riscv/core";
 import { Clint } from "./index.js";
 
 const base = 0x0200_0000;
@@ -12,7 +13,7 @@ const timeHigh = 0xbffc;
 function setup() {
   let count = 0n;
   let deadline: bigint | undefined;
-  const pending = new Map<MachineInterrupt, boolean>();
+  const pending = new Map<InterruptLine, boolean>();
   const clint = new Clint(base, 10n, {
     getAttemptCount: () => count,
     setDeadline: (attempt) => {

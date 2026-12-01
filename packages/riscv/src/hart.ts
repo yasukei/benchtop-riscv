@@ -1,4 +1,4 @@
-import { BusError, MachineInterrupt } from "@benchtop-riscv/core";
+import { BusError, MachineInterrupt, SupervisorInterrupt } from "@benchtop-riscv/core";
 import type {
   AccessSize,
   Bus,
@@ -9,11 +9,35 @@ import type {
 } from "@benchtop-riscv/core";
 import * as f from "./fields.js";
 import { atomicResult, decodeAtomicOp } from "./atomic.js";
-import { Csrs, Trap, mstatusMie, mstatusMpie, mstatusMpp, mstatusMprv } from "./csrs.js";
+import {
+  Csrs,
+  Trap,
+  mstatusMie,
+  mstatusMpie,
+  mstatusMpp,
+  mstatusMprv,
+  mstatusSie,
+  mstatusSpie,
+  mstatusSpp,
+  mstatusTsr,
+  mstatusTvm,
+  mstatusTw,
+} from "./csrs.js";
 
 const budgetStop: StopReason = { kind: "budget" };
 const attemptEpochSize = 2 ** 52;
-const trapStatusMask = mstatusMie | mstatusMpie | mstatusMpp;
+const machineTrapStatusMask = mstatusMie | mstatusMpie | mstatusMpp;
+const supervisorTrapStatusMask = mstatusSie | mstatusSpie | mstatusSpp;
+const interruptPriority = [
+  MachineInterrupt.MEIP,
+  MachineInterrupt.MSIP,
+  MachineInterrupt.MTIP,
+  SupervisorInterrupt.SEIP,
+  SupervisorInterrupt.SSIP,
+  SupervisorInterrupt.STIP,
+] as const;
+
+type Privilege = 0 | 1 | 3;
 
 interface ConnectedInterruptSource {
   readonly onDeadline: () => void;
@@ -55,12 +79,12 @@ function multiplyDivide(funct3: number, a: number, b: number): number {
   }
 }
 
-/** RV32IMA interpreter with M/U privilege and machine trap delivery. */
+/** RV32IMA interpreter with M/S/U privilege and trap delivery. */
 export class Hart {
   readonly x = new Int32Array(32);
   pc = 0;
   instret = 0;
-  private privilege: 0 | 3 = 3;
+  private privilege: Privilege = 3;
   private reservation: number | undefined;
   private readonly csrs = new Csrs();
   private timeSource: TimeSource | undefined;
@@ -86,7 +110,7 @@ export class Hart {
         source.pending = pending ? source.pending | bit : source.pending & ~bit;
         let combined = 0;
         for (const source of this.interruptSources) combined |= source.pending;
-        this.csrs.mip = combined;
+        this.csrs.devicePending = combined;
         this.updateInterruptCheck();
       },
       getAttemptCount: () => this.getAttemptCount(),
@@ -172,9 +196,12 @@ export class Hart {
   }
 
   private pendingInterrupts(): number {
-    return this.privilege !== 3 || (this.csrs.mstatus & mstatusMie) !== 0
-      ? this.csrs.mip & this.csrs.mie
-      : 0;
+    const { mie, mip, mideleg, mstatus } = this.csrs;
+    const pending = mie & mip;
+    const machine = pending & ~mideleg;
+    if (this.privilege === 3) return (mstatus & mstatusMie) !== 0 ? machine : 0;
+    if (machine !== 0) return machine;
+    return this.privilege === 0 || (mstatus & mstatusSie) !== 0 ? pending & mideleg : 0;
   }
 
   private updateInterruptCheck(): void {
@@ -200,15 +227,14 @@ export class Hart {
       }
     }
     const pending = this.pendingInterrupts();
-    if (pending === 0) return false;
-    const cause =
-      pending & (1 << MachineInterrupt.MEIP)
-        ? MachineInterrupt.MEIP
-        : pending & (1 << MachineInterrupt.MSIP)
-          ? MachineInterrupt.MSIP
-          : MachineInterrupt.MTIP;
-    this.enterTrap(cause, 0, true);
-    return true;
+    if (pending !== 0) {
+      for (const cause of interruptPriority) {
+        if ((pending & (1 << cause)) === 0) continue;
+        this.enterTrap(cause, 0, true);
+        return true;
+      }
+    }
+    return false;
   }
 
   // Extract fields directly: decode() produces objects intended for tooling, not this hot path.
@@ -387,18 +413,30 @@ export class Hart {
           break;
         }
         writesRd = false;
-        if (word === 0x00000073) throw new Trap(this.privilege === 0 ? 8 : 11, 0);
+        if (word === 0x00000073) throw new Trap(8 + this.privilege, 0);
         if (word === 0x00100073) throw new Trap(3, this.pc);
         if (word === 0x30200073 && this.privilege === 3) {
           const status = this.csrs.mstatus;
-          this.privilege = (status & mstatusMpp) === mstatusMpp ? 3 : 0;
-          const cleared = trapStatusMask | (this.privilege === 3 ? 0 : mstatusMprv);
+          this.privilege = ((status & mstatusMpp) >>> 11) as Privilege;
+          const cleared = machineTrapStatusMask | (this.privilege === 3 ? 0 : mstatusMprv);
           this.csrs.mstatus = (status & ~cleared) | ((status & mstatusMpie) >>> 4) | mstatusMpie;
           this.updateInterruptCheck();
           next = this.csrs.mepc;
           break;
         }
-        if (word === 0x10500073 && this.privilege === 3) break;
+        if (word === 0x10200073 && this.canExecuteSupervisor(mstatusTsr)) {
+          const status = this.csrs.mstatus;
+          this.privilege = (status & mstatusSpp) !== 0 ? 1 : 0;
+          this.csrs.mstatus =
+            (status & ~(supervisorTrapStatusMask | mstatusMprv)) |
+            ((status & mstatusSpie) >>> 4) |
+            mstatusSpie;
+          this.updateInterruptCheck();
+          next = this.csrs.sepc;
+          break;
+        }
+        if (word === 0x10500073 && this.canExecuteSupervisor(mstatusTw)) break;
+        if (f.isSfenceVma(word) && this.canExecuteSupervisor(mstatusTvm)) break;
         return this.illegal(word);
       default:
         return this.illegal(word);
@@ -469,6 +507,10 @@ export class Hart {
     this.bus.store(address, size, size === 4 ? value >>> 0 : value & (size === 1 ? 0xff : 0xffff));
   }
 
+  private canExecuteSupervisor(statusMask: number): boolean {
+    return this.privilege === 3 || (this.privilege === 1 && (this.csrs.mstatus & statusMask) === 0);
+  }
+
   private executeCsr(word: number): number {
     const address = f.csr(word);
     const funct3 = f.funct3(word);
@@ -478,10 +520,14 @@ export class Hart {
     }
     // RV32 user counters occupy 0xc00–0xc1f and 0xc80–0xc9f.
     // The low five address bits select the enable bit for either half.
-    if (this.privilege === 0 && (address & 0xf60) === 0xc00) {
+    if (this.privilege !== 3 && (address & 0xf60) === 0xc00) {
       const enable = 1 << (address & 31);
-      if ((this.csrs.mcounteren & enable) === 0) return this.illegal(word);
+      const { mcounteren, scounteren } = this.csrs;
+      if ((mcounteren & enable) === 0 || (this.privilege === 0 && (scounteren & enable) === 0)) {
+        return this.illegal(word);
+      }
     }
+    if (address === 0x180 && !this.canExecuteSupervisor(mstatusTvm)) return this.illegal(word);
     const source = f.rs1(word);
     const value = funct3 >= 5 ? source : this.x[source]!;
     // The encoded source, not its register value, controls write suppression.
@@ -492,26 +538,52 @@ export class Hart {
     const old = this.csrs.read(address, this.timeSource);
     if (old === undefined) return this.illegal(word);
     if (writes) {
+      const writeBase = this.csrs.readForWrite(address, old);
       this.csrs.write(
         address,
-        operation === 1 ? value : operation === 2 ? old | value : old & ~value,
+        operation === 1 ? value : operation === 2 ? writeBase | value : writeBase & ~value,
       );
-      if (address === 0x300 || address === 0x304) this.updateInterruptCheck();
+      switch (address) {
+        case 0x100: // sstatus
+        case 0x104: // sie
+        case 0x144: // sip
+        case 0x300: // mstatus
+        case 0x303: // mideleg
+        case 0x304: // mie
+        case 0x344: // mip
+          this.updateInterruptCheck();
+          break;
+      }
     }
     return operation === 1 && f.rd(word) === 0 ? 0 : old;
   }
 
   private enterTrap(cause: number, value: number, interrupt = false): void {
-    this.csrs.mepc = (this.pc & ~3) >>> 0;
-    this.csrs.mcause = interrupt ? 0x8000_0000 + cause : cause;
-    this.csrs.mtval = value >>> 0;
-    const status = this.csrs.mstatus;
-    this.csrs.mstatus =
-      (status & ~trapStatusMask) | ((status & mstatusMie) << 4) | (this.privilege << 11);
-    this.privilege = 3;
-    const mtvec = this.csrs.mtvec;
-    const offset = interrupt && (mtvec & 1) !== 0 ? 4 * cause : 0;
-    this.pc = ((mtvec & ~3) + offset) >>> 0;
+    const csrs = this.csrs;
+    const delegation = interrupt ? csrs.mideleg : csrs.medeleg;
+    const epc = (this.pc & ~3) >>> 0;
+    const trapCause = interrupt ? 0x8000_0000 + cause : cause;
+    const status = csrs.mstatus;
+    let vector: number;
+    if (this.privilege !== 3 && (delegation & (1 << cause)) !== 0) {
+      csrs.sepc = epc;
+      csrs.scause = trapCause;
+      csrs.stval = value >>> 0;
+      csrs.mstatus =
+        (status & ~supervisorTrapStatusMask) | ((status & mstatusSie) << 4) | (this.privilege << 8);
+      this.privilege = 1;
+      vector = csrs.stvec;
+    } else {
+      csrs.mepc = epc;
+      csrs.mcause = trapCause;
+      csrs.mtval = value >>> 0;
+      csrs.mstatus =
+        (status & ~machineTrapStatusMask) | ((status & mstatusMie) << 4) | (this.privilege << 11);
+      this.privilege = 3;
+      vector = csrs.mtvec;
+    }
+    const offset = interrupt && (vector & 1) !== 0 ? 4 * cause : 0;
+    this.pc = ((vector & ~3) + offset) >>> 0;
     this.updateInterruptCheck();
   }
 

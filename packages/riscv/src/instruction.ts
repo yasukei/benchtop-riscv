@@ -31,7 +31,8 @@ export type Instruction =
   | Forms<"lr.w", AtomicOperands>
   | Forms<Exclude<AtomicOp, "lr.w">, AtomicOperands & { rs2: number }>
   | Forms<"fence", { pred: number; succ: number }>
-  | Forms<"fence.i" | "ecall" | "ebreak" | "mret" | "wfi">
+  | Forms<"fence.i" | "ecall" | "ebreak" | "mret" | "sret" | "wfi">
+  | Forms<"sfence.vma", { rs1: number; rs2: number }>
   | Forms<"csrrw" | "csrrs" | "csrrc", { rd: number; rs1: number; csr: number }>
   // The immediate CSR source is an unsigned five-bit value, not a sign-extended I immediate.
   | Forms<"csrrwi" | "csrrsi" | "csrrci", { rd: number; imm: number; csr: number }>

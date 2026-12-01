@@ -80,6 +80,8 @@ export function decode(word: number): Instruction {
     case 0x73: {
       if (word === 0x00000073) return { op: "ecall" };
       if (word === 0x00100073) return { op: "ebreak" };
+      if (word === 0x10200073) return { op: "sret" };
+      if (f.isSfenceVma(word)) return { op: "sfence.vma", rs1, rs2 };
       if (word === 0x30200073) return { op: "mret" };
       if (word === 0x10500073) return { op: "wfi" };
       const csr = f.csr(word);

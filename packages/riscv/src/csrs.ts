@@ -1,15 +1,38 @@
-import { MachineInterrupt } from "@benchtop-riscv/core";
+import { MachineInterrupt, SupervisorInterrupt } from "@benchtop-riscv/core";
 import type { TimeSource } from "@benchtop-riscv/core";
 
 const machineInterruptMask =
   (1 << MachineInterrupt.MSIP) | (1 << MachineInterrupt.MTIP) | (1 << MachineInterrupt.MEIP);
 
+const ssip = 1 << SupervisorInterrupt.SSIP;
+const supervisorInterruptMask =
+  ssip | (1 << SupervisorInterrupt.STIP) | (1 << SupervisorInterrupt.SEIP);
+const interruptMask = machineInterruptMask | supervisorInterruptMask;
+// Causes 0–9 are the implemented exceptions that can originate below M-mode.
+const delegatableExceptions = 0x3ff;
+
+export const mstatusSie = 1 << 1;
+export const mstatusSpie = 1 << 5;
+export const mstatusSpp = 1 << 8;
+const mstatusMxr = 1 << 19;
+export const mstatusTvm = 1 << 20;
+export const mstatusTsr = 1 << 22;
 export const mstatusMie = 1 << 3;
 export const mstatusMpie = 1 << 7;
 export const mstatusMpp = 3 << 11;
 export const mstatusMprv = 1 << 17;
-const mstatusTw = 1 << 21;
-const mstatusWritable = mstatusMie | mstatusMpie | mstatusMprv | mstatusTw;
+export const mstatusTw = 1 << 21;
+// SUM is read-only zero while satp.MODE is fixed to Bare.
+const sstatusMask = mstatusSie | mstatusSpie | mstatusSpp | mstatusMxr;
+const mstatusWritable =
+  sstatusMask |
+  mstatusMie |
+  mstatusMpie |
+  mstatusMpp |
+  mstatusMprv |
+  mstatusTvm |
+  mstatusTw |
+  mstatusTsr;
 
 const pmpCfgBase = 0x3a0;
 const pmpAddrBase = 0x3b0;
@@ -30,13 +53,22 @@ export class Trap {
 export class Csrs {
   mstatus = 0;
   mie = 0;
-  mip = 0;
+  medeleg = 0;
+  mideleg = 0;
+  devicePending = 0;
+  private softwarePending = 0;
   mtvec = 0;
   mcounteren = 0;
   mscratch = 0;
   mepc = 0;
   mcause = 0;
   mtval = 0;
+  stvec = 0;
+  scounteren = 0;
+  sscratch = 0;
+  sepc = 0;
+  scause = 0;
+  stval = 0;
   private readonly pmpConfig = new Uint8Array(pmpEntryCount);
   private readonly pmpAddress = new Uint32Array(pmpEntryCount);
   private cycleLow = 0;
@@ -47,9 +79,15 @@ export class Csrs {
   private cycleWritten = false;
   private instretWritten = false;
 
+  get mip(): number {
+    return this.devicePending | this.softwarePending;
+  }
+
   reset(): void {
     this.mstatus = this.mtvec = this.mscratch = this.mepc = this.mcause = this.mtval = 0;
-    this.mcounteren = this.mie = this.mip = 0;
+    this.mcounteren = this.mie = this.medeleg = this.mideleg = 0;
+    this.devicePending = this.softwarePending = 0;
+    this.stvec = this.scounteren = this.sscratch = this.sepc = this.scause = this.stval = 0;
     this.pmpConfig.fill(0);
     this.pmpAddress.fill(0);
     this.cycleLow = this.cycleHigh = this.instretLow = this.instretHigh = 0;
@@ -77,10 +115,34 @@ export class Csrs {
   /** Undefined means the CSR does not exist, including for write-only instructions. */
   read(address: number, timeSource?: TimeSource): number | undefined {
     switch (address) {
+      case 0x100:
+        return this.mstatus & sstatusMask;
+      case 0x104:
+        return this.mie & this.mideleg;
+      case 0x105:
+        return this.stvec;
+      case 0x106:
+        return this.scounteren;
+      case 0x140:
+        return this.sscratch;
+      case 0x141:
+        return this.sepc;
+      case 0x142:
+        return this.scause;
+      case 0x143:
+        return this.stval;
+      case 0x144:
+        return this.mip & this.mideleg;
+      case 0x180:
+        return 0; // Bare is the only supported translation mode.
       case 0x300:
         return this.mstatus;
       case 0x301:
-        return 0x40101101; // MXL=RV32, I, M, A and U. WARL writes are ignored.
+        return 0x40141101; // MXL=RV32, I, M, A, S and U. WARL writes are ignored.
+      case 0x302:
+        return this.medeleg;
+      case 0x303:
+        return this.mideleg;
       case 0xf11: // mvendorid
       case 0xf12: // marchid
       case 0xf13: // mimpid
@@ -142,16 +204,58 @@ export class Csrs {
     }
   }
 
+  /** For a mip set/clear, the sampled device line contributes only to the CSR read result. */
+  readForWrite(address: number, old: number): number {
+    return address === 0x344 ? this.softwarePending : old;
+  }
+
   write(address: number, value: number): void {
     value >>>= 0;
     switch (address) {
+      case 0x100:
+        this.mstatus = (this.mstatus & ~sstatusMask) | (value & sstatusMask);
+        break;
+      case 0x104:
+        this.mie = (this.mie & ~this.mideleg) | (value & this.mideleg);
+        break;
+      case 0x105:
+        this.stvec = (value & ~2) >>> 0;
+        break;
+      case 0x106:
+        this.scounteren = value & 7;
+        break;
+      case 0x140:
+        this.sscratch = value;
+        break;
+      case 0x141:
+        this.sepc = (value & ~3) >>> 0;
+        break;
+      case 0x142:
+        this.scause = value;
+        break;
+      case 0x143:
+        this.stval = value;
+        break;
+      case 0x144: {
+        const writable = this.mideleg & ssip;
+        this.softwarePending = (this.softwarePending & ~writable) | (value & writable);
+        break;
+      }
+      case 0x180:
+        // Bare has no retained fields, and writes selecting Sv32 are ignored.
+        break;
       case 0x300:
-        // Unsupported MPP values become U.
-        this.mstatus =
-          (value & mstatusWritable) | ((value & mstatusMpp) === mstatusMpp ? mstatusMpp : 0);
+        this.mstatus = value & mstatusWritable;
+        if ((this.mstatus & mstatusMpp) === 2 << 11) this.mstatus &= ~mstatusMpp;
+        break;
+      case 0x302:
+        this.medeleg = value & delegatableExceptions;
+        break;
+      case 0x303:
+        this.mideleg = value & supervisorInterruptMask;
         break;
       case 0x304:
-        this.mie = value & machineInterruptMask;
+        this.mie = value & interruptMask;
         break;
       case 0x305:
         this.mtvec = (value & ~2) >>> 0;
@@ -172,7 +276,7 @@ export class Csrs {
         this.mtval = value;
         break;
       case 0x344:
-        // The pending bits are driven by interrupt sources.
+        this.softwarePending = value & supervisorInterruptMask;
         break;
       case 0xb00:
         this.cycleLow = value;
