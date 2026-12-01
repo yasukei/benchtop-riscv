@@ -96,7 +96,7 @@ export class Workbench {
   private connection: Connection = { state: "connecting" };
   private state: MachineState | undefined;
   private previous: MachineState | undefined;
-  private pending: "reading" | "load" | "command" | undefined;
+  private pending: "reading" | "load" | "rejectedLoad" | "command" | undefined;
   private pendingName = "";
   private fileName = "";
   private loadError = "";
@@ -159,12 +159,13 @@ export class Workbench {
       case "state":
         this.previous = this.state;
         this.state = event;
-        if (this.pending === "load") this.fileName = this.pendingName;
+        if (this.pending === "load" && event.status === "loaded") this.fileName = this.pendingName;
         this.pending = undefined;
         break;
       case "loadError":
         this.loadError = event.message;
-        this.pending = undefined;
+        // A rejected load still has a state snapshot on the way.
+        this.pending = this.pending === "load" ? "rejectedLoad" : undefined;
         break;
       case "connectionError":
         this.pending = undefined;

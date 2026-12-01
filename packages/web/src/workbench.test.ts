@@ -152,6 +152,56 @@ describe("Workbench", () => {
     expect(workbench.getSnapshot().loadError).toBe("");
   });
 
+  it("waits for a rejected load's state before allowing another load", async () => {
+    const { workbench, file, emit, snapshot, send } = setup();
+    await workbench.loadFile(file);
+    snapshot();
+    await workbench.loadFile({ ...file, name: "bad.elf" });
+    emit({ type: "loadError", code: "bad-magic", message: "bad.elf: Missing ELF magic" });
+    expect(workbench.getSnapshot().controls.load).toBe(false);
+
+    const replacement = { ...file, name: "fault.elf" };
+    send.mockClear();
+    await workbench.loadFile(replacement);
+    expect(send).not.toHaveBeenCalled();
+
+    snapshot();
+    expect(workbench.getSnapshot().controls.load).toBe(true);
+    await workbench.loadFile(replacement);
+    expect(send).toHaveBeenLastCalledWith({
+      type: "load",
+      name: "fault.elf",
+      image: expect.any(ArrayBuffer),
+    });
+    snapshot({
+      status: "fault",
+      stopReason: { kind: "fatal", message: "Device initialization failed" },
+    });
+    expect(workbench.getSnapshot().fileName).toBe(file.name);
+  });
+
+  it.each([false, true])(
+    "keeps the loaded file name after a load fault (previous load: %s)",
+    async (hasPreviousFile) => {
+      const { workbench, file, snapshot } = setup();
+      if (hasPreviousFile) {
+        await workbench.loadFile(file);
+        snapshot();
+      }
+
+      await workbench.loadFile({ ...file, name: "fault.elf" });
+      snapshot({
+        status: "fault",
+        stopReason: { kind: "fatal", message: "Device initialization failed" },
+      });
+      expect(workbench.getSnapshot()).toMatchObject({
+        fileName: hasPreviousFile ? file.name : "No ELF loaded",
+        loading: false,
+        status: "fault · Device initialization failed",
+      });
+    },
+  );
+
   it("blocks overlapping file reads and recovers from a read failure", async () => {
     const { workbench, file, send } = setup();
     let rejectRead: (reason: Error) => void = () => {};

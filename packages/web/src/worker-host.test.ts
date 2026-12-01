@@ -291,6 +291,53 @@ describe("createWorkerHost", () => {
     });
   });
 
+  it("posts a fault when the first load throws a value without a message", () => {
+    vi.spyOn(machine, "createTestBoard").mockImplementationOnce(() => {
+      throw Object.create(null);
+    });
+    const { posted, load, state } = setup();
+
+    load();
+    expect(posted).toHaveLength(1);
+    expect(state()).toMatchObject({
+      status: "fault",
+      stopReason: { kind: "fatal", message: "Unexpected machine error" },
+    });
+
+    load();
+    expect(state()).toMatchObject({ status: "loaded", stopReason: undefined });
+  });
+
+  it("posts a fault and stops queued execution when a replacement load throws", () => {
+    const board = machine.createTestBoard();
+    vi.spyOn(machine, "createTestBoard").mockReturnValue(board);
+    const run = vi.spyOn(board, "run");
+    const { host, posted, load, state, scheduler } = setup();
+    load();
+    host.handle({ type: "run" });
+    vi.spyOn(board, "load").mockImplementationOnce(() => {
+      throw new Error("Device initialization failed");
+    });
+
+    const before = posted.length;
+    load(makeElf({ words: [loop] }));
+    expect(posted).toHaveLength(before + 1);
+    expect(state()).toMatchObject({
+      status: "fault",
+      stopReason: { kind: "fatal", message: "Device initialization failed" },
+    });
+    scheduler.tick();
+    expect(run).not.toHaveBeenCalled();
+    expect(scheduler.tasks).toHaveLength(0);
+
+    host.handle({ type: "reset" });
+    expect(state()).toMatchObject({
+      status: "loaded",
+      instruction: increment,
+      stopReason: undefined,
+    });
+  });
+
   const ignored: UiToMachineMessage[] = [
     { type: "run" },
     { type: "pause" },
@@ -322,6 +369,33 @@ describe("createWorkerHost", () => {
       expect(state()).toMatchObject({ status: "loaded", pc: base, instret: 0 });
     },
   );
+
+  it.each(["run", "step"] as const)("posts a fault when the board throws during %s", (command) => {
+    const board = machine.createTestBoard();
+    vi.spyOn(machine, "createTestBoard").mockReturnValue(board);
+    const run = vi.spyOn(board, "run").mockImplementation(() => {
+      throw new Error("Device execution failed");
+    });
+    const { host, load, state, scheduler } = setup();
+    load();
+
+    if (command === "run") {
+      host.handle({ type: "run" });
+      scheduler.tick(1);
+    } else {
+      host.handle({ type: "step", count: 1 });
+    }
+    expect(state()).toMatchObject({
+      status: "fault",
+      stopReason: { kind: "fatal", message: "Device execution failed" },
+    });
+    expect(scheduler.tasks).toHaveLength(0);
+
+    host.handle({ type: "run" });
+    host.handle({ type: "step", count: 1 });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(scheduler.tasks).toHaveLength(0);
+  });
 
   const stops: { reason: StopReason; status: string }[] = [
     { reason: { kind: "fatal", message: "Internal failure" }, status: "fault" },

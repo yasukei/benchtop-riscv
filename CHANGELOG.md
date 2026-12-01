@@ -18,6 +18,10 @@ Until 1.0.0, any release may break compatibility.
 - Machine software, timer and external interrupts, vectored traps, and a device interface for attempt-based deadlines.
 - Guest cycle and instruction-retirement counters with read-only Zicntr views and U-mode access controls.
 
+### Fixed
+
+- Show unexpected machine Worker errors during ELF loading or execution as a fault, and keep the previous file name when a replacement fails.
+
 ## [0.1.0] - 2026-12-01
 
 First release (Milestone 1). Bare-metal RV32I programs run on a test board with minimal
