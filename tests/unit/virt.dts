@@ -1,0 +1,66 @@
+/dts-v1/;
+
+/ {
+  #address-cells = <0x1>;
+  #size-cells = <0x1>;
+  compatible = "benchtop-riscv,virt";
+  model = "benchtop-riscv virt";
+  cpus {
+    #address-cells = <0x1>;
+    #size-cells = <0x0>;
+    timebase-frequency = <0x989680>;
+    cpu@0 {
+      device_type = "cpu";
+      reg = <0x0>;
+      compatible = "riscv";
+      status = "okay";
+      riscv,isa = "rv32ima_zicsr_zifencei";
+      mmu-type = "riscv,sv32";
+      interrupt-controller {
+        compatible = "riscv,cpu-intc";
+        interrupt-controller;
+        #address-cells = <0x0>;
+        #interrupt-cells = <0x1>;
+        phandle = <0x1>;
+      };
+    };
+  };
+  memory@80000000 {
+    device_type = "memory";
+    reg = <0x80000000 0x8000000>;
+  };
+  soc {
+    compatible = "simple-bus";
+    #address-cells = <0x1>;
+    #size-cells = <0x1>;
+    ranges;
+    clint@2000000 {
+      compatible = "riscv,clint0";
+      reg = <0x2000000 0x10000>;
+      interrupts-extended = <0x1 0x3 0x1 0x7>;
+    };
+    interrupt-controller@c000000 {
+      compatible = "sifive,plic-1.0.0", "riscv,plic0";
+      reg = <0xc000000 0x202000>;
+      interrupt-controller;
+      #interrupt-cells = <0x1>;
+      #address-cells = <0x0>;
+      riscv,ndev = <0x5f>;
+      interrupts-extended = <0x1 0xb 0x1 0x9>;
+      phandle = <0x2>;
+    };
+    serial@10000000 {
+      compatible = "ns16550a";
+      reg = <0x10000000 0x8>;
+      clock-frequency = <0x384000>;
+      interrupt-parent = <0x2>;
+      interrupts = <0xa>;
+    };
+  };
+  chosen {
+    bootargs = "console=ttyS0";
+    stdout-path = "/soc/serial@10000000";
+    linux,initrd-start = <0x83000000>;
+    linux,initrd-end = <0x83200000>;
+  };
+};
