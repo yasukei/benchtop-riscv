@@ -30,8 +30,8 @@ function fixture() {
 describe("machine CSRs", () => {
   it.each([
     ["misa", 0x301, 0x40000100],
-    ["mie", 0x304, 0],
-    ["mtvec", 0x305, 0xfffffffc],
+    ["mie", 0x304, 0x888],
+    ["mtvec", 0x305, 0xfffffffd],
     ["mcounteren", 0x306, 0x7],
     ["mscratch", 0x340, 0xffffffff],
     ["mepc", 0x341, 0xfffffffc],
@@ -53,12 +53,12 @@ describe("machine CSRs", () => {
     expect(read(0x300)).toBe(mpp === 3 ? 0x1888 : 0x88);
   });
 
-  it.each([0, 1, 2, 3])("forces mtvec/mepc low bits %i to zero", (low) => {
+  it.each([0, 1, 2, 3])("normalizes mtvec and mepc low bits %i", (low) => {
     const { read, write } = fixture();
-    for (const address of [0x305, 0x341]) {
-      write(address, 0x1000 | low);
-      expect(read(address)).toBe(0x1000);
-    }
+    write(0x305, 0x1000 | low);
+    expect(read(0x305)).toBe(0x1000 | (low & 1));
+    write(0x341, 0x1000 | low);
+    expect(read(0x341)).toBe(0x1000);
   });
 
   it.each([0xf11, 0xf12, 0xf13, 0xf14])("reads identity CSR 0x%s as zero", (address) => {
@@ -135,7 +135,7 @@ describe("machine CSRs", () => {
     }
   });
 
-  it.each([0x744, 0x180, 0x3b0, 0x3a0, 0x302, 0x303, 0x344, 0xc01, 0xc81])(
+  it.each([0x744, 0x180, 0x3b0, 0x3a0, 0x302, 0x303, 0xc01, 0xc81])(
     "rejects unknown CSR 0x%s even when reads or writes are suppressed",
     (address) => {
       for (const [op, rd, source] of [

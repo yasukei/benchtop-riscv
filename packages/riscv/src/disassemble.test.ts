@@ -70,6 +70,8 @@ describe("disassemble", () => {
     [0xc0006573, "csrrs\ta0,cycle,0"],
     [0x30002573, "csrr\ta0,mstatus"],
     [0x30002073, "csrr\tzero,mstatus"],
+    [0x34402573, "csrr\ta0,mip"],
+    [0x34459073, "csrw\tmip,a1"],
     [0x00000000, ".4byte\t0x0"],
     [-1, ".4byte\t0xffffffff"],
   ] as const)("formats word %i", (word, expected) => {

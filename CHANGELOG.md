@@ -10,6 +10,7 @@ Until 1.0.0, any release may break compatibility.
 
 ### Added
 
+- Machine software, timer and external interrupts, vectored traps, and a device interface for attempt-based deadlines.
 - Guest cycle and instruction-retirement counters with read-only Zicntr views and U-mode access controls.
 
 ## [0.1.0] - 2026-12-01

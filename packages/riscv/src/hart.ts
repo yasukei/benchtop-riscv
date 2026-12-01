@@ -1,22 +1,56 @@
-import { BusError } from "@benchtop-riscv/core";
-import type { AccessSize, Bus, RamWindow, StopReason } from "@benchtop-riscv/core";
+import { BusError, MachineInterrupt } from "@benchtop-riscv/core";
+import type { AccessSize, Bus, InterruptSource, RamWindow, StopReason } from "@benchtop-riscv/core";
 import * as f from "./fields.js";
 import { Csrs, Trap } from "./csrs.js";
 
 const budgetStop: StopReason = { kind: "budget" };
+const attemptEpochSize = 2 ** 52;
 
-/** RV32I interpreter with minimal M/U privilege and synchronous trap delivery. */
+interface ConnectedInterruptSource {
+  readonly onDeadline: () => void;
+  pending: number;
+  deadline: bigint | undefined;
+}
+
+/** RV32I interpreter with M/U privilege and machine trap delivery. */
 export class Hart {
   readonly x = new Int32Array(32);
   pc = 0;
   instret = 0;
   private privilege: 0 | 3 = 3;
   private readonly csrs = new Csrs();
+  private readonly interruptSources: ConnectedInterruptSource[] = [];
+  // Keep the per-attempt increment and comparison in exact number arithmetic.
+  private attemptEpoch = 0n;
+  private attemptOffset = 0;
+  private nextDeadlineOffset = attemptEpochSize;
+  private nextInterruptCheck = attemptEpochSize;
 
   constructor(
     private readonly bus: Bus,
     private readonly ram?: RamWindow,
   ) {}
+
+  /** Connect a source whose callback refreshes its lines at each scheduled deadline. */
+  connectInterruptSource(onDeadline: () => void): InterruptSource {
+    const source: ConnectedInterruptSource = { onDeadline, pending: 0, deadline: undefined };
+    this.interruptSources.push(source);
+    return {
+      setPending: (line, pending) => {
+        const bit = 1 << line;
+        source.pending = pending ? source.pending | bit : source.pending & ~bit;
+        let combined = 0;
+        for (const source of this.interruptSources) combined |= source.pending;
+        this.csrs.mip = combined;
+        this.updateInterruptCheck();
+      },
+      getAttemptCount: () => this.getAttemptCount(),
+      setDeadline: (attempt) => {
+        source.deadline = attempt;
+        this.updateDeadlineCheck();
+      },
+    };
+  }
 
   reset(pc: number): void {
     this.x.fill(0);
@@ -24,9 +58,16 @@ export class Hart {
     this.instret = 0;
     this.privilege = 3;
     this.csrs.reset();
+    this.attemptEpoch = 0n;
+    this.attemptOffset = 0;
+    for (const source of this.interruptSources) {
+      source.pending = 0;
+      source.deadline = undefined;
+    }
+    this.updateDeadlineCheck();
   }
 
-  /** The budget counts attempts, including instructions that fail without retiring. */
+  /** The budget counts attempts, including exceptions and interrupts. */
   run(budget: number): StopReason {
     if (!Number.isSafeInteger(budget) || budget < 0) {
       throw new RangeError("Instruction budget must be a nonnegative safe integer");
@@ -41,6 +82,10 @@ export class Hart {
   step(): StopReason {
     this.x[0] = 0;
     this.pc >>>= 0;
+    if (this.attemptOffset >= this.nextInterruptCheck && this.checkInterrupts()) {
+      this.countAttempt();
+      return budgetStop;
+    }
     let fetching = true;
     try {
       if ((this.pc & 3) !== 0) throw new Trap(0, this.pc);
@@ -53,8 +98,66 @@ export class Hart {
         this.enterTrap(fetching ? 1 : error.access === "load" ? 5 : 7, error.address);
       } else throw error;
     }
-    this.csrs.countAttempt();
+    this.countAttempt();
     return budgetStop;
+  }
+
+  private countAttempt(): void {
+    this.attemptOffset++;
+    this.csrs.countAttempt();
+  }
+
+  private getAttemptCount(): bigint {
+    return this.attemptEpoch + BigInt(this.attemptOffset);
+  }
+
+  private updateDeadlineCheck(): void {
+    let next = attemptEpochSize;
+    for (const { deadline } of this.interruptSources) {
+      if (deadline !== undefined) next = Math.min(next, Number(deadline - this.attemptEpoch));
+    }
+    this.nextDeadlineOffset = next;
+    this.updateInterruptCheck();
+  }
+
+  private pendingInterrupts(): number {
+    return this.privilege !== 3 || (this.csrs.mstatus & 8) !== 0
+      ? this.csrs.mip & this.csrs.mie
+      : 0;
+  }
+
+  private updateInterruptCheck(): void {
+    this.nextInterruptCheck = this.pendingInterrupts() !== 0 ? 0 : this.nextDeadlineOffset;
+  }
+
+  private checkInterrupts(): boolean {
+    if (this.attemptOffset >= this.nextDeadlineOffset) {
+      if (this.attemptOffset === attemptEpochSize) {
+        this.attemptEpoch += BigInt(attemptEpochSize);
+        this.attemptOffset = 0;
+      }
+      const now = this.getAttemptCount();
+      try {
+        for (const source of this.interruptSources) {
+          if (source.deadline !== undefined && source.deadline <= now) {
+            source.deadline = undefined;
+            source.onDeadline();
+          }
+        }
+      } finally {
+        this.updateDeadlineCheck();
+      }
+    }
+    const pending = this.pendingInterrupts();
+    if (pending === 0) return false;
+    const cause =
+      pending & (1 << MachineInterrupt.MEIP)
+        ? MachineInterrupt.MEIP
+        : pending & (1 << MachineInterrupt.MSIP)
+          ? MachineInterrupt.MSIP
+          : MachineInterrupt.MTIP;
+    this.enterTrap(cause, 0, true);
+    return true;
   }
 
   // Extract fields directly: decode() produces objects intended for tooling, not this hot path.
@@ -231,6 +334,7 @@ export class Hart {
         if (word === 0x30200073 && this.privilege === 3) {
           this.privilege = (this.csrs.mstatus & 0x1800) === 0x1800 ? 3 : 0;
           this.csrs.mstatus = ((this.csrs.mstatus & 0x80) >>> 4) | 0x80;
+          this.updateInterruptCheck();
           next = this.csrs.mepc;
           break;
         }
@@ -303,17 +407,21 @@ export class Hart {
         address,
         operation === 1 ? value : operation === 2 ? old | value : old & ~value,
       );
+      if (address === 0x300 || address === 0x304) this.updateInterruptCheck();
     }
     return operation === 1 && f.rd(word) === 0 ? 0 : old;
   }
 
-  private enterTrap(cause: number, value: number): void {
+  private enterTrap(cause: number, value: number, interrupt = false): void {
     this.csrs.mepc = (this.pc & ~3) >>> 0;
-    this.csrs.mcause = cause;
+    this.csrs.mcause = interrupt ? 0x8000_0000 + cause : cause;
     this.csrs.mtval = value >>> 0;
     this.csrs.mstatus = ((this.csrs.mstatus & 8) << 4) | (this.privilege << 11);
     this.privilege = 3;
-    this.pc = this.csrs.mtvec;
+    const mtvec = this.csrs.mtvec;
+    const offset = interrupt && (mtvec & 1) !== 0 ? 4 * cause : 0;
+    this.pc = ((mtvec & ~3) + offset) >>> 0;
+    this.updateInterruptCheck();
   }
 
   private illegal(word: number): never {

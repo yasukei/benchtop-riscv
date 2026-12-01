@@ -1,3 +1,8 @@
+import { MachineInterrupt } from "@benchtop-riscv/core";
+
+const machineInterruptMask =
+  (1 << MachineInterrupt.MSIP) | (1 << MachineInterrupt.MTIP) | (1 << MachineInterrupt.MEIP);
+
 /** The synchronous exceptions used internally by the interpreter. */
 export class Trap {
   constructor(
@@ -9,6 +14,8 @@ export class Trap {
 /** CSR state. Guest access checks live in the SYSTEM executor. */
 export class Csrs {
   mstatus = 0;
+  mie = 0;
+  mip = 0;
   mtvec = 0;
   mcounteren = 0;
   mscratch = 0;
@@ -25,7 +32,7 @@ export class Csrs {
 
   reset(): void {
     this.mstatus = this.mtvec = this.mscratch = this.mepc = this.mcause = this.mtval = 0;
-    this.mcounteren = 0;
+    this.mcounteren = this.mie = this.mip = 0;
     this.cycleLow = this.cycleHigh = this.instretLow = this.instretHigh = 0;
     this.cycleWritten = this.instretWritten = false;
   }
@@ -55,12 +62,13 @@ export class Csrs {
         return this.mstatus;
       case 0x301:
         return 0x40000100; // MXL=RV32, I; WARL writes are ignored.
-      case 0x304: // mie: interrupts are not implemented yet.
       case 0xf11: // mvendorid
       case 0xf12: // marchid
       case 0xf13: // mimpid
       case 0xf14: // mhartid
         return 0;
+      case 0x304:
+        return this.mie;
       case 0x305:
         return this.mtvec;
       case 0x306:
@@ -73,6 +81,8 @@ export class Csrs {
         return this.mcause;
       case 0x343:
         return this.mtval;
+      case 0x344:
+        return this.mip;
       case 0xb00: // mcycle
       case 0xc00: // cycle
         return this.cycleLow;
@@ -97,8 +107,11 @@ export class Csrs {
         // Only MIE, MPIE and MPP exist. Unsupported MPP values become U.
         this.mstatus = (value & 0x88) | ((value & 0x1800) === 0x1800 ? 0x1800 : 0);
         break;
+      case 0x304:
+        this.mie = value & machineInterruptMask;
+        break;
       case 0x305:
-        this.mtvec = (value & ~3) >>> 0;
+        this.mtvec = (value & ~2) >>> 0;
         break;
       case 0x306:
         this.mcounteren = value & 7;
@@ -114,6 +127,9 @@ export class Csrs {
         break;
       case 0x343:
         this.mtval = value;
+        break;
+      case 0x344:
+        // The pending bits are driven by interrupt sources.
         break;
       case 0xb00:
         this.cycleLow = value;
