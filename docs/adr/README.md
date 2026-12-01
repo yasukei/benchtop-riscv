@@ -18,3 +18,4 @@ An ADR records one design decision: its context, the decision, and its consequen
 - [0006. Versioning, changelog and releases](0006-versioning-changelog-and-releases.md)
 - [0007. Static hosting on GitHub Pages](0007-static-hosting-on-github-pages.md)
 - [0008. Device attempt clock and interrupt deadlines](0008-device-attempt-clock-and-interrupt-deadlines.md)
+- [0009. Linux guest image distribution](0009-linux-guest-image-distribution.md)

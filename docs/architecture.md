@@ -85,6 +85,8 @@ direction is enforced by dependency-cruiser (`.dependency-cruiser.js`); see
 - Unit tests sit next to the code (`packages/*/src/*.test.ts`).
 - Conformance tests (`tests/conformance/`) run prebuilt guest binaries from
   `tests/fixtures/` ([ADR 0005](adr/0005-prebuilt-guest-binaries-as-fixtures.md)).
+- The Node boot test and the web app use the same pinned Linux guest image set
+  ([ADR 0009](adr/0009-linux-guest-image-distribution.md)).
 - Property tests use fast-check, e.g. encode/decode round trips and arithmetic against a
   BigInt reference.
 - Playwright tests (`packages/web/e2e/`) cover the UI in Chromium.
