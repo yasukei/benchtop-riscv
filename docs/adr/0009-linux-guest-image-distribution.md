@@ -81,6 +81,14 @@ and test the app without retrieving the source archive. In [#83], follow the app
 source link on the deployed site and verify the downloaded archive against the digest
 from the release tag.
 
+Budget roughly 150–250 MiB for the compressed source archive. This is a planning estimate
+based on a mainline kernel source tarball of roughly 140 MB plus userland and build
+sources. [#79] records the measured size with the archive URL and digest. Cap the Pages
+copy at 250 MiB, about a quarter of the [1 GB site limit][pages-limits]. If the archive
+exceeds that budget, keep the GitHub Release asset available and stop the Pages rollout
+for that image set until a new ADR provides another way for Pages users to get equivalent
+access to the matching source.
+
 ## Alternatives considered
 
 - **Compressed files in Git.** A stripped-down kernel and BusyBox root filesystem are
