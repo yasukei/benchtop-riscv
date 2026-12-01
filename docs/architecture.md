@@ -1,8 +1,8 @@
 # Architecture
 
 benchtop-riscv is a browser-based RISC-V emulator. A user loads a guest program (an ELF
-file, and later a firmware + kernel image), runs it, watches its console and inspects the
-hart state, all inside the browser.
+file), runs, pauses or steps it and inspects the hart state, all inside the browser. Later
+milestones add firmware + kernel images and a guest console (M3).
 
 ## Goals by milestone
 
@@ -49,11 +49,14 @@ direction is enforced by dependency-cruiser (`.dependency-cruiser.js`); see
 - The UI and the Worker exchange plain, structured-cloneable messages defined in
   `core/src/protocol.ts` ([ADR 0004](adr/0004-machine-in-a-web-worker.md)).
 - The Worker runs the machine in slices: `run(budget)` executes up to `budget` instructions
-  and returns a `StopReason`. Between slices the Worker handles messages (pause, step, UART
-  input) and posts output and state.
+  and returns a `StopReason`. Between slices the Worker handles messages (load, run, pause,
+  step, reset) and posts state snapshots: status, PC, registers, retired instruction count,
+  current instruction and stop reason. While running, it posts a snapshot at most every
+  100 ms of real time and when execution stops. Console output and UART input are planned
+  for M3.
 - Emulated time is derived from the instruction count, never from the host clock
-  ([ADR 0003](adr/0003-virtual-time.md)). The Worker decides how many slices to run per
-  real-time interval.
+  ([ADR 0003](adr/0003-virtual-time.md)). In 0.1.0 the Worker runs slices back to back;
+  pacing them against real time is not implemented yet.
 
 ## Hart and bus
 
