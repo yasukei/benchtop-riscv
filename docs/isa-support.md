@@ -2,14 +2,15 @@
 
 The hart executes RV32IMA, Zicsr and `fence.i` (Zifencei), with minimal M-mode
 and U-mode privilege support. Reset starts in M-mode. Machine-level interrupts are
-implemented. S-mode, PMP, and address translation are planned. The cycle and instruction-retirement
-parts of Zicntr are implemented.
+implemented. PMP CSRs store configuration without enforcing it. S-mode and address
+translation are planned. The cycle and instruction-retirement parts of Zicntr are implemented.
 
 ## Conformance
 
-All tests in the pinned `rv32ui-p`, `rv32um-p` and `rv32ua-p` suites pass on `createTestBoard`
+All tests in the pinned `rv32ui-p`, `rv32um-p`, `rv32ua-p` and `rv32mi-p` suites pass on `createTestBoard`
 in `pnpm test`, including `ma_data` (misaligned accesses), `fence_i` (self-modifying
-code), all eight M instructions, and all ten A tests.
+code), all eight M instructions, all ten A tests, and all sixteen machine-mode tests.
+`rv32mi-p-illegal` takes its early exit because MPP cannot yet represent S-mode.
 The upstream riscv-tests revision is `3df703cd52d5f0d8224e3c50bf03c6cb70efff98`
 (env revision `6de71edb142be36319e380ce782c3d1830c65d68`); see
 [fixture provenance](../tests/fixtures/riscv-tests/README.md).
@@ -43,8 +44,8 @@ and zero as the remainder.
 
 | CSR                                         | Address         | Behavior                                                                                                                                                                                   |
 | ------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `mstatus`                                   | `0x300`         | Only MIE (bit 3), MPIE (bit 7) and MPP (bits 12:11) exist; other fields read zero. MPP is WARL: U (`00`) and M (`11`) are retained; S (`01`) and reserved (`10`) become U, matching Spike. |
-| `misa`                                      | `0x301`         | Reads `0x40001101` (RV32IMA). It is MRW: writes are legal and ignored (WARL), so probing extension support does not trap.                                                                  |
+| `mstatus`                                   | `0x300`         | MIE (bit 3), MPIE (bit 7), MPP (bits 12:11), MPRV (bit 17) and TW (bit 21) are writable. MPP retains U (`00`) and M (`11`); S (`01`) and reserved (`10`) become U. Other fields read zero. |
+| `misa`                                      | `0x301`         | Reads `0x40101101` (RV32IMA with U-mode). Writes are legal and ignored (WARL).                                                                                                             |
 | `mie`                                       | `0x304`         | MSIE (bit 3), MTIE (bit 7), and MEIE (bit 11) are writable. Other bits read zero.                                                                                                          |
 | `mtvec`                                     | `0x305`         | MODE 0 selects direct entry and MODE 1 selects vectored entry. Writes clear MODE bit 1, mapping 2 to 0 and 3 to 1.                                                                         |
 | `mscratch`                                  | `0x340`         | Read/write 32-bit scratch register.                                                                                                                                                        |
@@ -52,6 +53,9 @@ and zero as the remainder.
 | `mcause`                                    | `0x342`         | Read/write 32-bit trap cause.                                                                                                                                                              |
 | `mtval`                                     | `0x343`         | Read/write 32-bit trap value.                                                                                                                                                              |
 | `mip`                                       | `0x344`         | MSIP (bit 3), MTIP (bit 7), and MEIP (bit 11) reflect the device lines. CSR writes are legal and ignored. Other bits read zero.                                                            |
+| `pmpcfg0`–`pmpcfg3`                         | `0x3a0`–`0x3a3` | Four configuration bytes per CSR. Bits 6:5 of each byte read zero. A write of W=1 with R=0 clears W.                                                                                       |
+| `pmpaddr0`–`pmpaddr15`                      | `0x3b0`–`0x3bf` | Sixteen 32-bit PMP address registers at granularity G=0 (four bytes).                                                                                                                      |
+| `tselect`, `tdata1`–`tdata3`                | `0x7a0`–`0x7a3` | No triggers exist. Reads return zero and writes are ignored.                                                                                                                               |
 | `mvendorid`, `marchid`, `mimpid`, `mhartid` | `0xf11`–`0xf14` | Read-only; read zero.                                                                                                                                                                      |
 
 All mutable CSR state resets to zero. Address bits 11:10 determine read-only
@@ -60,7 +64,11 @@ All listed CSRs require M-mode. U-mode access and any unknown CSR access raise
 illegal-instruction exceptions, including when CSRRW suppresses its read with
 `rd=x0`. CSRRW/CSRRWI with `rd=x0` suppress architectural read side effects;
 the implemented CSRs have no read side effects. Unsupported probes such as
-`mnstatus`, `satp`, PMP, `medeleg` and `mideleg` always trap.
+`mnstatus`, `satp`, `tcontrol`, `medeleg` and `mideleg` always trap.
+
+Setting L locks an entry's configuration byte and address register against writes
+until reset. A locked TOR entry also locks the preceding address register when one
+exists. Memory accesses ignore PMP configuration and `mstatus.MPRV`.
 
 ## Counter CSRs
 
@@ -121,12 +129,13 @@ or write of an AMO is a store/AMO access fault.
 
 Trap entry saves the trapping PC in `mepc` (aligned to IALIGN=32), records
 `mcause` and `mtval`, copies MIE to MPIE, clears MIE, saves the current privilege
-in MPP, and enters M-mode at `mtvec.BASE`. A fetch bus fault retains its fetch context
+in MPP, preserves MPRV and TW, and enters M-mode at `mtvec.BASE`. A fetch bus fault retains its fetch context
 and therefore cannot become a load access fault. Integer destination registers
 are unchanged by trapping instructions.
 
 `mret` restores privilege from MPP, copies MPIE to MIE, sets MPIE to one, clears
-MPP to U, and resumes at `mepc`. In U-mode, `mret` and `wfi` are illegal.
+MPP to U, and resumes at `mepc`. A return to U-mode also clears MPRV.
+In U-mode, `mret` and `wfi` are illegal regardless of TW.
 
 ## Machine interrupts
 

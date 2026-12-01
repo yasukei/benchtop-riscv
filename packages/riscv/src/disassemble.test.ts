@@ -99,6 +99,22 @@ describe("disassemble", () => {
     expect(disassemble(word)).toBe(expected);
   });
 
+  it.each([
+    [0x3a002573, "pmpcfg0"],
+    [0x3a102573, "pmpcfg1"],
+    [0x3a202573, "pmpcfg2"],
+    [0x3a302573, "pmpcfg3"],
+    [0x3b002573, "pmpaddr0"],
+    [0x3ba02573, "pmpaddr10"],
+    [0x3bf02573, "pmpaddr15"],
+    [0x7a002573, "tselect"],
+    [0x7a102573, "tdata1"],
+    [0x7a202573, "tdata2"],
+    [0x7a302573, "tdata3"],
+  ] as const)("formats CSR reads of %i as %s", (word, name) => {
+    expect(disassemble(word)).toBe(`csrr\ta0,${name}`);
+  });
+
   it("wraps absolute jump and branch targets to the RV32 address space", () => {
     expect(disassemble(0xffdff56f, 0)).toBe("jal\ta0,fffffffc");
     expect(disassemble(0x0040006f, 0xfffffffc)).toBe("j\t0");

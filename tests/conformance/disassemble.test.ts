@@ -48,6 +48,11 @@ const objdumpTable = [
   ["rv32ua-p-amoxor_w", 0x800001d0, 0x20b6a72f, "amoxor.w\ta4,a1,(a3)"],
   ["rv32ua-p-lrsc", 0x800001f0, 0x1005272f, "lr.w\ta4,(a0)"],
   ["rv32ua-p-lrsc", 0x800001f8, 0x18e5272f, "sc.w\ta4,a4,(a0)"],
+  ["rv32mi-p-breakpoint", 0x800001c0, 0x7a0025f3, "csrr\ta1,tselect"],
+  ["rv32mi-p-breakpoint", 0x800001d0, 0x7a261073, "csrw\ttdata2,a2"],
+  ["rv32mi-p-breakpoint", 0x800001e0, 0x7a1025f3, "csrr\ta1,tdata1"],
+  ["rv32mi-p-pmpaddr", 0x800001a8, 0x3b029073, "csrw\tpmpaddr0,t0"],
+  ["rv32mi-p-pmpaddr", 0x800001c4, 0x3a0c6073, "csrs\tpmpcfg0,24"],
 ] as const;
 
 describe("GNU objdump disassembly", () => {
