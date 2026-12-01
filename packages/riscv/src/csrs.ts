@@ -3,6 +3,20 @@ import { MachineInterrupt } from "@benchtop-riscv/core";
 const machineInterruptMask =
   (1 << MachineInterrupt.MSIP) | (1 << MachineInterrupt.MTIP) | (1 << MachineInterrupt.MEIP);
 
+export const mstatusMie = 1 << 3;
+export const mstatusMpie = 1 << 7;
+export const mstatusMpp = 3 << 11;
+export const mstatusMprv = 1 << 17;
+const mstatusTw = 1 << 21;
+const mstatusWritable = mstatusMie | mstatusMpie | mstatusMprv | mstatusTw;
+
+const pmpCfgBase = 0x3a0;
+const pmpAddrBase = 0x3b0;
+const pmpEntryCount = 16;
+const pmpLock = 1 << 7;
+const pmpModeMask = 3 << 3;
+const pmpTor = 1 << 3;
+
 /** The synchronous exceptions used internally by the interpreter. */
 export class Trap {
   constructor(
@@ -22,6 +36,8 @@ export class Csrs {
   mepc = 0;
   mcause = 0;
   mtval = 0;
+  private readonly pmpConfig = new Uint8Array(pmpEntryCount);
+  private readonly pmpAddress = new Uint32Array(pmpEntryCount);
   private cycleLow = 0;
   private cycleHigh = 0;
   private instretLow = 0;
@@ -33,6 +49,8 @@ export class Csrs {
   reset(): void {
     this.mstatus = this.mtvec = this.mscratch = this.mepc = this.mcause = this.mtval = 0;
     this.mcounteren = this.mie = this.mip = 0;
+    this.pmpConfig.fill(0);
+    this.pmpAddress.fill(0);
     this.cycleLow = this.cycleHigh = this.instretLow = this.instretHigh = 0;
     this.cycleWritten = this.instretWritten = false;
   }
@@ -61,7 +79,7 @@ export class Csrs {
       case 0x300:
         return this.mstatus;
       case 0x301:
-        return 0x40001101; // MXL=RV32, I, M and A; WARL writes are ignored.
+        return 0x40101101; // MXL=RV32, I, M, A and U. WARL writes are ignored.
       case 0xf11: // mvendorid
       case 0xf12: // marchid
       case 0xf13: // mimpid
@@ -95,7 +113,23 @@ export class Csrs {
       case 0xb82: // minstreth
       case 0xc82: // instreth
         return this.instretHigh;
+      case 0x7a0: // tselect
+      case 0x7a1: // tdata1
+      case 0x7a2: // tdata2
+      case 0x7a3: // tdata3
+        return 0; // No triggers.
       default:
+        if (address >= pmpCfgBase && address < pmpCfgBase + pmpEntryCount / 4) {
+          const entry = (address - pmpCfgBase) * 4;
+          let value = 0;
+          for (let byte = 0; byte < 4; byte++) {
+            value |= this.pmpConfig[entry + byte]! << (8 * byte);
+          }
+          return value >>> 0;
+        }
+        if (address >= pmpAddrBase && address < pmpAddrBase + pmpEntryCount) {
+          return this.pmpAddress[address - pmpAddrBase];
+        }
         return undefined;
     }
   }
@@ -104,8 +138,9 @@ export class Csrs {
     value >>>= 0;
     switch (address) {
       case 0x300:
-        // Only MIE, MPIE and MPP exist. Unsupported MPP values become U.
-        this.mstatus = (value & 0x88) | ((value & 0x1800) === 0x1800 ? 0x1800 : 0);
+        // Unsupported MPP values become U.
+        this.mstatus =
+          (value & mstatusWritable) | ((value & mstatusMpp) === mstatusMpp ? mstatusMpp : 0);
         break;
       case 0x304:
         this.mie = value & machineInterruptMask;
@@ -147,6 +182,31 @@ export class Csrs {
         this.instretHigh = value;
         this.instretWritten = true;
         break;
+      default:
+        if (address >= pmpCfgBase && address < pmpCfgBase + pmpEntryCount / 4) {
+          this.writePmpConfig((address - pmpCfgBase) * 4, value);
+        } else if (address >= pmpAddrBase && address < pmpAddrBase + pmpEntryCount) {
+          this.writePmpAddress(address - pmpAddrBase, value);
+        }
+        // Fixed CSRs, including misa and the trigger CSRs, ignore writes.
+        break;
     }
+  }
+
+  private writePmpConfig(entry: number, value: number): void {
+    for (let byte = 0; byte < 4; byte++, entry++) {
+      if ((this.pmpConfig[entry]! & pmpLock) !== 0) continue;
+      let config = (value >>> (8 * byte)) & 0x9f; // Reserved bits 6:5 read zero.
+      if ((config & 1) === 0) config &= ~2; // W requires R.
+      this.pmpConfig[entry] = config;
+    }
+  }
+
+  private writePmpAddress(entry: number, value: number): void {
+    if ((this.pmpConfig[entry]! & pmpLock) !== 0) return;
+    // A locked TOR entry protects the preceding address as its lower bound.
+    const nextConfig = this.pmpConfig[entry + 1] ?? 0;
+    if ((nextConfig & (pmpLock | pmpModeMask)) === (pmpLock | pmpTor)) return;
+    this.pmpAddress[entry] = value;
   }
 }

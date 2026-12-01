@@ -6,6 +6,8 @@ import { FakeBus, program, readTrapState } from "./hart.test-support.js";
 const csr = (address: number, funct3: number, rd = 2, source = 1) =>
   encodeI(0x73, funct3, rd, source, address);
 const addi = (rd: number, rs1: number, imm: number) => encodeI(0x13, 0, rd, rs1, imm);
+const mprv = 1 << 17;
+const tw = 1 << 21;
 
 function fixture() {
   const { hart, bus } = program([]);
@@ -29,7 +31,7 @@ function fixture() {
 
 describe("machine CSRs", () => {
   it.each([
-    ["misa", 0x301, 0x40001101],
+    ["misa", 0x301, 0x40101101],
     ["mie", 0x304, 0x888],
     ["mtvec", 0x305, 0xfffffffd],
     ["mcounteren", 0x306, 0x7],
@@ -37,14 +39,14 @@ describe("machine CSRs", () => {
     ["mepc", 0x341, 0xfffffffc],
     ["mcause", 0x342, 0xffffffff],
     ["mtval", 0x343, 0xffffffff],
-    ["mstatus", 0x300, 0x1888],
+    ["mstatus", 0x300, 0x1888 | mprv | tw],
   ] as const)("implements %s WARL/read-write behavior", (_name, address, expected) => {
     const { read, write } = fixture();
-    expect(read(address!)).toBe(address === 0x301 ? 0x40001101 : 0);
+    expect(read(address!)).toBe(address === 0x301 ? expected : 0);
     write(address!, -1);
     expect(read(address!)).toBe(expected);
     write(address!, 0);
-    expect(read(address!)).toBe(address === 0x301 ? 0x40001101 : 0);
+    expect(read(address!)).toBe(address === 0x301 ? expected : 0);
   });
 
   it.each([0, 1, 2, 3])("normalizes MPP=%i to an implemented mode", (mpp) => {
@@ -135,7 +137,7 @@ describe("machine CSRs", () => {
     }
   });
 
-  it.each([0x744, 0x180, 0x3b0, 0x3a0, 0x302, 0x303, 0xc01, 0xc81])(
+  it.each([0x744, 0x180, 0x3a4, 0x3c0, 0x7a5, 0x302, 0x303, 0xc01, 0xc81])(
     "rejects unknown CSR 0x%s even when reads or writes are suppressed",
     (address) => {
       for (const [op, rd, source] of [
@@ -154,6 +156,18 @@ describe("machine CSRs", () => {
     },
   );
 
+  it.each([
+    ["tselect", 0x7a0],
+    ["tdata1", 0x7a1],
+    ["tdata2", 0x7a2],
+    ["tdata3", 0x7a3],
+  ] as const)("reads %s as zero even after a write", (_name, address) => {
+    const { read, write } = fixture();
+    expect(read(address)).toBe(0);
+    write(address, 0xffffffff);
+    expect(read(address)).toBe(0);
+  });
+
   it("rejects reserved SYSTEM encodings", () => {
     for (const word of [csr(0x340, 4), 0x302000f3, 0x10508073]) {
       const { hart, bus, execute } = fixture();
@@ -164,14 +178,73 @@ describe("machine CSRs", () => {
   });
 });
 
+describe("PMP CSRs", () => {
+  it.each([0x3a0, 0x3a1, 0x3a2, 0x3a3])("normalizes each byte of pmpcfg 0x%s", (address) => {
+    const { read, write } = fixture();
+    write(address, 0x7f7e_7662);
+    // Clear reserved bits 6:5 and clear W when R is zero.
+    expect(read(address)).toBe(0x1f1c_1400);
+  });
+
+  it("stores all 32 bits of each pmpaddr at granularity G=0", () => {
+    const { read, write } = fixture();
+    for (let index = 0; index < 16; index++) {
+      write(0x3b0 + index, 0xffff_ffff - index * 2);
+    }
+    for (let index = 0; index < 16; index++) {
+      expect(read(0x3b0 + index)).toBe(0xffff_ffff - index * 2);
+    }
+  });
+
+  it("locks one entry at a time and clears locks on reset", () => {
+    const { hart, bus, read, write } = fixture();
+    write(0x3be, 0x1234);
+    write(0x3bf, 0x5678);
+    write(0x3a3, 0x9f00_0000); // Lock entry 15 in NAPOT mode.
+    write(0x3a3, 0x0011_0000);
+    write(0x3be, 0x4567);
+    write(0x3bf, 0x89ab);
+    expect(read(0x3a3)).toBe(0x9f11_0000);
+    expect(read(0x3be)).toBe(0x4567);
+    expect(read(0x3bf)).toBe(0x5678);
+
+    hart.reset(bus.base);
+    expect(read(0x3a3)).toBe(0);
+    expect(read(0x3bf)).toBe(0);
+    write(0x3a3, 0x1f00_0000);
+    write(0x3bf, 0x89ab);
+    expect(read(0x3a3)).toBe(0x1f00_0000);
+    expect(read(0x3bf)).toBe(0x89ab);
+  });
+
+  it.each([
+    [0, 0x3a0, 8],
+    [3, 0x3a1, 0],
+  ])("locks pmpaddr%i when the following entry is locked in TOR mode", (index, config, shift) => {
+    const { read, write } = fixture();
+    const address = 0x3b0 + index;
+    write(address, 0x1234);
+    write(address + 1, 0x2345);
+    write(config, 0x09 << shift); // Unlocked TOR leaves its lower bound writable.
+    write(address, 0x3456);
+    write(config, 0x89 << shift);
+    write(address, 0x4567);
+    write(address + 1, 0x5678);
+    write(address + 2, 0x6789);
+    expect(read(address)).toBe(0x3456);
+    expect(read(address + 1)).toBe(0x2345);
+    expect(read(address + 2)).toBe(0x6789);
+  });
+});
+
 describe("trap entry and privilege return", () => {
   it.each([0, 8])("saves MIE=%i on entry and restores it with mret", (mie) => {
     const { hart, bus, write, execute, read } = fixture();
     write(0x305, 0x1100);
-    write(0x300, mie);
+    write(0x300, mie | mprv | tw);
     execute(0x00100073); // ebreak
     expect(hart.pc).toBe(0x1100);
-    expect(read(0x300)).toBe(0x1800 | (mie << 4));
+    expect(read(0x300)).toBe(0x1800 | (mie << 4) | mprv | tw);
     expect(read(0x341)).toBe(0x1000);
     expect(read(0x342)).toBe(3);
     expect(read(0x343)).toBe(0x1000);
@@ -179,7 +252,7 @@ describe("trap entry and privilege return", () => {
     execute(0x30200073);
     expect(hart.pc).toBe(0x1000);
     expect(hart.instret).toBe(retired + 1);
-    expect(read(0x300)).toBe(0x80 | mie); // Still in M; MPP was cleared to U.
+    expect(read(0x300)).toBe(0x80 | mie | mprv | tw); // Still in M; MPP was cleared to U.
     execute(0x00000073);
     expect(hart.pc).toBe(0x1100);
     expect(readTrapState(hart, bus)).toMatchObject({ mcause: 11 });
@@ -188,7 +261,7 @@ describe("trap entry and privilege return", () => {
   it.each([0, 0x80])("returns to U and delivers ecall cause 8 with MPIE=%i", (mpie) => {
     const { hart, bus, write, execute } = fixture();
     write(0x305, 0x1100);
-    write(0x300, mpie);
+    write(0x300, mpie | mprv | tw);
     write(0x341, 0x1080);
     execute(0x30200073);
     expect(hart.pc).toBe(0x1080);
@@ -197,15 +270,31 @@ describe("trap entry and privilege return", () => {
     expect(hart.step()).toEqual({ kind: "budget" });
     expect(hart.pc).toBe(0x1100);
     expect(hart.instret).toBe(retired);
-    expect(readTrapState(hart, bus)).toEqual({ mepc: 0x1080, mcause: 8, mtval: 0, mstatus: mpie });
+    expect(readTrapState(hart, bus)).toEqual({
+      mepc: 0x1080,
+      mcause: 8,
+      mtval: 0,
+      mstatus: mpie | tw,
+    });
   });
 
-  it.each([0x30200073, 0x10500073, csr(0x300, 2, 2, 0), csr(0x301, 1, 0), csr(0xf14, 2, 2, 0)])(
-    "traps privileged instruction 0x%s in U-mode without changing rd",
-    (word) => {
+  it.each([
+    [0x30200073, 0],
+    [0x10500073, 0],
+    [0x10500073, tw],
+    [csr(0x300, 2, 2, 0), 0],
+    [csr(0x301, 1, 0), 0],
+    [csr(0xf14, 2, 2, 0), 0],
+    [csr(0x3a0, 2, 2, 0), 0],
+    [csr(0x3b0, 1, 0), 0],
+    [csr(0x7a0, 2, 2, 0), 0],
+  ])(
+    "traps privileged instruction 0x%s in U-mode with mstatus=%i without changing rd",
+    (word, mstatus) => {
       const { hart, bus, write, execute } = fixture();
       write(0x305, 0x1100);
       write(0x341, 0x1080);
+      write(0x300, mstatus);
       execute(0x30200073);
       hart.x[2] = 42;
       bus.view.setUint32(128, word, true);
@@ -218,15 +307,16 @@ describe("trap entry and privilege return", () => {
         mepc: 0x1080,
         mcause: 2,
         mtval: word,
-        mstatus: 0,
+        mstatus,
       });
     },
   );
 
-  it("retires wfi as an M-mode no-op", () => {
-    const { hart } = program([0x10500073, addi(1, 0, 7)]);
-    expect(hart.run(2)).toEqual({ kind: "budget" });
-    expect(hart.instret).toBe(2);
+  it.each([0, tw])("retires wfi as an M-mode no-op with mstatus=%i", (mstatus) => {
+    const { hart } = program([csr(0x300, 1, 0), 0x10500073, addi(1, 0, 7)]);
+    hart.x[1] = mstatus;
+    expect(hart.run(3)).toEqual({ kind: "budget" });
+    expect(hart.instret).toBe(3);
     expect(hart.x[1]).toBe(7);
   });
 
@@ -249,7 +339,7 @@ describe("trap entry and privilege return", () => {
     expect([...hart.x]).toEqual(Array<number>(32).fill(0));
     for (const address of [0x300, 0x304, 0x305, 0x340, 0x341, 0x342, 0x343])
       expect(read(address)).toBe(0);
-    expect(read(0x301)).toBe(0x40001101);
+    expect(read(0x301)).toBe(0x40101101);
     execute(0x00000073);
     expect(read(0x342)).toBe(11);
   });
@@ -332,7 +422,15 @@ it.each([true, false])("runs complete pinned env/p startup with direct RAM: %s",
     if (hart.instret === retired) traps.push(pc);
   }
   expect(hart.pc).toBe(0x1004);
-  expect(traps).toEqual([0x10e0, 0x10f0, 0x1108, 0x1124, 0x119c]);
+  expect(traps).toEqual([0x10e0, 0x10f0, 0x1124, 0x119c]);
   expect(hart.x[3]).toBe(1);
   expect(readTrapState(hart, bus)).toEqual({ mepc: 0x119c, mcause: 8, mtval: 0, mstatus: 0 });
+  const pmpAddresses = [0x3b0, 0x3a0];
+  pmpAddresses.forEach((address, index) => {
+    bus.view.setUint32(index * 4, csr(address, 2, index + 1, 0), true);
+  });
+  hart.pc = bus.base;
+  hart.run(pmpAddresses.length);
+  expect(hart.x[1]).toBe(0x7fff_ffff);
+  expect(hart.x[2]).toBe(0x1f);
 });

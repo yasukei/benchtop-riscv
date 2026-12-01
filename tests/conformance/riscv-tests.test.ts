@@ -106,7 +106,12 @@ const suites = {
   },
 } satisfies Record<string, Suite>;
 
-const enabledSuites: readonly (keyof typeof suites)[] = ["rv32ui-p", "rv32um-p", "rv32ua-p"];
+const enabledSuites: readonly (keyof typeof suites)[] = [
+  "rv32ui-p",
+  "rv32um-p",
+  "rv32ua-p",
+  "rv32mi-p",
+];
 const fixtureDirectory = new URL("../fixtures/riscv-tests/", import.meta.url);
 const metadata = ["LICENSE", "README.md", "toolchain.txt"];
 const expectedFiles = Object.entries(suites).flatMap(([suite, { expected }]) =>

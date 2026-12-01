@@ -2,10 +2,11 @@ import { BusError, MachineInterrupt } from "@benchtop-riscv/core";
 import type { AccessSize, Bus, InterruptSource, RamWindow, StopReason } from "@benchtop-riscv/core";
 import * as f from "./fields.js";
 import { atomicResult, decodeAtomicOp } from "./atomic.js";
-import { Csrs, Trap } from "./csrs.js";
+import { Csrs, Trap, mstatusMie, mstatusMpie, mstatusMpp, mstatusMprv } from "./csrs.js";
 
 const budgetStop: StopReason = { kind: "budget" };
 const attemptEpochSize = 2 ** 52;
+const trapStatusMask = mstatusMie | mstatusMpie | mstatusMpp;
 
 interface ConnectedInterruptSource {
   readonly onDeadline: () => void;
@@ -158,7 +159,7 @@ export class Hart {
   }
 
   private pendingInterrupts(): number {
-    return this.privilege !== 3 || (this.csrs.mstatus & 8) !== 0
+    return this.privilege !== 3 || (this.csrs.mstatus & mstatusMie) !== 0
       ? this.csrs.mip & this.csrs.mie
       : 0;
   }
@@ -376,8 +377,10 @@ export class Hart {
         if (word === 0x00000073) throw new Trap(this.privilege === 0 ? 8 : 11, 0);
         if (word === 0x00100073) throw new Trap(3, this.pc);
         if (word === 0x30200073 && this.privilege === 3) {
-          this.privilege = (this.csrs.mstatus & 0x1800) === 0x1800 ? 3 : 0;
-          this.csrs.mstatus = ((this.csrs.mstatus & 0x80) >>> 4) | 0x80;
+          const status = this.csrs.mstatus;
+          this.privilege = (status & mstatusMpp) === mstatusMpp ? 3 : 0;
+          const cleared = trapStatusMask | (this.privilege === 3 ? 0 : mstatusMprv);
+          this.csrs.mstatus = (status & ~cleared) | ((status & mstatusMpie) >>> 4) | mstatusMpie;
           this.updateInterruptCheck();
           next = this.csrs.mepc;
           break;
@@ -489,7 +492,9 @@ export class Hart {
     this.csrs.mepc = (this.pc & ~3) >>> 0;
     this.csrs.mcause = interrupt ? 0x8000_0000 + cause : cause;
     this.csrs.mtval = value >>> 0;
-    this.csrs.mstatus = ((this.csrs.mstatus & 8) << 4) | (this.privilege << 11);
+    const status = this.csrs.mstatus;
+    this.csrs.mstatus =
+      (status & ~trapStatusMask) | ((status & mstatusMie) << 4) | (this.privilege << 11);
     this.privilege = 3;
     const mtvec = this.csrs.mtvec;
     const offset = interrupt && (mtvec & 1) !== 0 ? 4 * cause : 0;
