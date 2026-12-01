@@ -31,15 +31,15 @@ function fixture() {
 
 describe("machine CSRs", () => {
   it.each([
-    ["misa", 0x301, 0x40101101],
-    ["mie", 0x304, 0x888],
+    ["misa", 0x301, 0x40141101],
+    ["mie", 0x304, 0xaaa],
     ["mtvec", 0x305, 0xfffffffd],
     ["mcounteren", 0x306, 0x7],
     ["mscratch", 0x340, 0xffffffff],
     ["mepc", 0x341, 0xfffffffc],
     ["mcause", 0x342, 0xffffffff],
     ["mtval", 0x343, 0xffffffff],
-    ["mstatus", 0x300, 0x1888 | mprv | tw],
+    ["mstatus", 0x300, 0x19aa | mprv | tw | (1 << 19) | (1 << 20) | (1 << 22)],
   ] as const)("implements %s WARL/read-write behavior", (_name, address, expected) => {
     const { read, write } = fixture();
     expect(read(address!)).toBe(address === 0x301 ? expected : 0);
@@ -52,7 +52,7 @@ describe("machine CSRs", () => {
   it.each([0, 1, 2, 3])("normalizes MPP=%i to an implemented mode", (mpp) => {
     const { read, write } = fixture();
     write(0x300, (mpp << 11) | 0x88);
-    expect(read(0x300)).toBe(mpp === 3 ? 0x1888 : 0x88);
+    expect(read(0x300)).toBe(((mpp === 2 ? 0 : mpp) << 11) | 0x88);
   });
 
   it.each([0, 1, 2, 3])("normalizes mtvec and mepc low bits %i", (low) => {
@@ -137,7 +137,7 @@ describe("machine CSRs", () => {
     }
   });
 
-  it.each([0x744, 0x180, 0x3a4, 0x3c0, 0x7a5, 0x302, 0x303, 0xc01, 0xc81])(
+  it.each([0x744, 0x3a4, 0x3c0, 0x7a5, 0xc01, 0xc81])(
     "rejects unknown CSR 0x%s even when reads or writes are suppressed",
     (address) => {
       for (const [op, rd, source] of [
@@ -339,7 +339,7 @@ describe("trap entry and privilege return", () => {
     expect([...hart.x]).toEqual(Array<number>(32).fill(0));
     for (const address of [0x300, 0x304, 0x305, 0x340, 0x341, 0x342, 0x343])
       expect(read(address)).toBe(0);
-    expect(read(0x301)).toBe(0x40101101);
+    expect(read(0x301)).toBe(0x40141101);
     execute(0x00000073);
     expect(read(0x342)).toBe(11);
   });
@@ -422,7 +422,7 @@ it.each([true, false])("runs complete pinned env/p startup with direct RAM: %s",
     if (hart.instret === retired) traps.push(pc);
   }
   expect(hart.pc).toBe(0x1004);
-  expect(traps).toEqual([0x10e0, 0x10f0, 0x1124, 0x119c]);
+  expect(traps).toEqual([0x10e0, 0x119c]);
   expect(hart.x[3]).toBe(1);
   expect(readTrapState(hart, bus)).toEqual({ mepc: 0x119c, mcause: 8, mtval: 0, mstatus: 0 });
   const pmpAddresses = [0x3b0, 0x3a0];

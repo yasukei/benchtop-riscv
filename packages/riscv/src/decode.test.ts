@@ -56,6 +56,8 @@ const known: readonly (readonly [number, Instruction])[] = [
   [0x0000100f, { op: "fence.i" }],
   [0x00000073, { op: "ecall" }],
   [0x00100073, { op: "ebreak" }],
+  [0x10200073, { op: "sret" }],
+  [0x12c58073, { op: "sfence.vma", rs1: 11, rs2: 12 }],
   [0x30200073, { op: "mret" }],
   [0x10500073, { op: "wfi" }],
   [0x30059573, { op: "csrrw", rd: 10, rs1: 11, csr: 0x300 }],
@@ -102,7 +104,8 @@ describe("decode", () => {
     0x0000200f,
     0x00004073,
     0x00200073,
-    0x10200073,
+    0x102000f3,
+    0x12c580f3,
     0x302000f3,
     0x10508073,
   ])("rejects reserved or unsupported word %i", (word) => {

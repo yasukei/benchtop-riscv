@@ -98,9 +98,9 @@ describe("counters", () => {
   });
 
   it.each([
-    ["cycle", 0xc00, 1, 3],
+    ["cycle", 0xc00, 1, 4],
     ["cycleh", 0xc80, 1, 0],
-    ["instret", 0xc02, 4, 3],
+    ["instret", 0xc02, 4, 4],
     ["instreth", 0xc82, 4, 0],
   ] as const)(
     "gates U-mode %s reads on the matching mcounteren bit",
@@ -109,14 +109,15 @@ describe("counters", () => {
       for (const mask of [enable, 7 ^ enable]) {
         const { hart, bus } = program([
           csr(0x306, 5, 0, mask),
+          csr(0x106, 5, 0, 7),
           write(0x341, 1),
           0x30200073, // mret to U-mode
           instruction,
         ]);
-        const userPc = bus.base + 12;
+        const userPc = bus.base + 16;
         hart.x[1] = userPc;
         hart.x[3] = 42;
-        hart.run(4);
+        hart.run(5);
         if (mask === enable) {
           expect(hart.pc).toBe(userPc + 4);
           expect(hart.x[3]).toBe(expected);
@@ -167,14 +168,15 @@ describe("time counters", () => {
     for (const mask of [2, 5]) {
       const { hart, bus } = program([
         csr(0x306, 5, 0, mask),
+        csr(0x106, 5, 0, 7),
         write(0x341, 1),
         0x30200073, // mret to U-mode
         instruction,
       ]);
       hart.connectTimeSource(timeSource);
-      const userPc = bus.base + 12;
+      const userPc = bus.base + 16;
       hart.x[1] = userPc;
-      hart.run(4);
+      hart.run(5);
       if (mask === 2) {
         expect(hart.pc).toBe(userPc + 4);
         expect(hart.x[3]! >>> 0).toBe(expected);
