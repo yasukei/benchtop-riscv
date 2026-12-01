@@ -1,7 +1,7 @@
 # riscv-tests fixtures
 
 Prebuilt ELF32 RISC-V executables and objdump disassemblies (ADR 0005).
-CI consumes the committed files and never invokes the build script.
+CI uses the committed files and does not rebuild them.
 
 ## Provenance
 
@@ -30,7 +30,7 @@ From the repository root, with Bash, Git and Docker, network access to the Debia
 snapshot and GitHub, and no host RISC-V toolchain:
 
 ```sh
-./scripts/build-riscv-tests.sh rv32ui-p
+./scripts/build-riscv-tests.sh rv32ui-p rv32um-p rv32ua-p rv32mi-p rv32si-p
 ```
 
 Omit arguments for `rv32ui-p`. Use `CONTAINER_RUNTIME=podman` for Podman.
@@ -41,8 +41,8 @@ no HTTPS access or custom CA configuration. Both uppercase and lowercase proxy
 variables are passed into the container. The container engine must be local so
 it can bind-mount the host's temporary source directory.
 Every invocation starts from the pinned base image and a fresh source checkout.
-It replaces this directory only after the container build succeeds; pass all suites
-to retain them, for example `./scripts/build-riscv-tests.sh rv32ui-p rv32um-p`.
+It replaces this directory only after the container build succeeds. Pass every
+suite you want to retain.
 
 The exact upstream make invocation is (TARGETS are the requested lists with `.dump`
 appended, expanded from the copied upstream `*.Makefrag` files):
@@ -66,6 +66,38 @@ accesses. Execution support and the conformance runner are separate work.
 Each name below has both an ELF file and a corresponding `.dump` disassembly.
 The copied Makefrags preserve the upstream suite membership for offline checks.
 
+- `rv32mi-p-breakpoint`
+- `rv32mi-p-csr`
+- `rv32mi-p-illegal`
+- `rv32mi-p-instret_overflow`
+- `rv32mi-p-lh-misaligned`
+- `rv32mi-p-lw-misaligned`
+- `rv32mi-p-ma_addr`
+- `rv32mi-p-ma_fetch`
+- `rv32mi-p-mcsr`
+- `rv32mi-p-pmpaddr`
+- `rv32mi-p-sbreak`
+- `rv32mi-p-scall`
+- `rv32mi-p-sh-misaligned`
+- `rv32mi-p-shamt`
+- `rv32mi-p-sw-misaligned`
+- `rv32mi-p-zicntr`
+- `rv32si-p-csr`
+- `rv32si-p-dirty`
+- `rv32si-p-ma_fetch`
+- `rv32si-p-sbreak`
+- `rv32si-p-scall`
+- `rv32si-p-wfi`
+- `rv32ua-p-amoadd_w`
+- `rv32ua-p-amoand_w`
+- `rv32ua-p-amomax_w`
+- `rv32ua-p-amomaxu_w`
+- `rv32ua-p-amomin_w`
+- `rv32ua-p-amominu_w`
+- `rv32ua-p-amoor_w`
+- `rv32ua-p-amoswap_w`
+- `rv32ua-p-amoxor_w`
+- `rv32ua-p-lrsc`
 - `rv32ui-p-add`
 - `rv32ui-p-addi`
 - `rv32ui-p-and`
@@ -108,3 +140,11 @@ The copied Makefrags preserve the upstream suite membership for offline checks.
 - `rv32ui-p-sw`
 - `rv32ui-p-xor`
 - `rv32ui-p-xori`
+- `rv32um-p-div`
+- `rv32um-p-divu`
+- `rv32um-p-mul`
+- `rv32um-p-mulh`
+- `rv32um-p-mulhsu`
+- `rv32um-p-mulhu`
+- `rv32um-p-rem`
+- `rv32um-p-remu`

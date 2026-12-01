@@ -24,25 +24,32 @@ describe("riscv-tests fixture builder", () => {
 });
 
 describe("committed riscv-tests fixtures", () => {
-  it("contains exactly the upstream rv32ui p list, with a dump and README entry for each", () => {
-    // The verbatim upstream Makefrag is the membership record, independent of the builder.
-    const source = read("rv32ui.Makefrag");
-    const list = source.match(/rv32ui_sc_tests\s*=([\s\S]*?)rv32ui_p_tests/)?.[1];
-    expect(list).toBeDefined();
-    const expected = list!
-      .replaceAll("\\", " ")
-      .trim()
-      .split(/\s+/)
-      .map((test) => `rv32ui-p-${test}`)
-      .sort();
-    expect(expected).toContain("rv32ui-p-ma_data");
-    expect(files.filter((name) => name.startsWith("rv32ui-p-")).sort()).toEqual(
-      [...expected, ...expected.map((name) => `${name}.dump`)].sort(),
-    );
-    for (const name of expected) {
-      expect(readme).toContain(`- \`${name}\``);
-    }
-  });
+  it.each(["rv32ui", "rv32um", "rv32ua", "rv32mi", "rv32si"])(
+    "contains exactly the upstream %s p list, with a dump and README entry for each",
+    (family) => {
+      // The verbatim upstream Makefrag is the membership record, independent of the builder.
+      const lines = read(`${family}.Makefrag`)
+        .replaceAll(/\\\r?\n/g, " ")
+        .split(/\r?\n/);
+      const prefix = `${family}-p-`;
+      const scalarTests = `${family}_sc_tests`;
+      expect(lines).toContain(`${family}_p_tests = $(addprefix ${prefix}, $(${scalarTests}))`);
+      const assignment = `${scalarTests} = `;
+      const list = lines.find((line) => line.startsWith(assignment))?.slice(assignment.length);
+      expect(list?.trim()).toBeTruthy();
+      const expected = list!
+        .trim()
+        .split(/\s+/)
+        .map((test) => `${prefix}${test}`);
+      if (family === "rv32ui") expect(expected).toContain("rv32ui-p-ma_data");
+      expect(files.filter((name) => name.startsWith(prefix)).sort()).toEqual(
+        [...expected, ...expected.map((name) => `${name}.dump`)].sort(),
+      );
+      for (const name of expected) {
+        expect(readme).toContain(`- \`${name}\``);
+      }
+    },
+  );
 
   it("contains executable little-endian ELF32 RISC-V binaries and disassemblies", () => {
     const binaries = files.filter((name) => /^rv32\w+-p-[^.]+$/.test(name));
