@@ -1,15 +1,15 @@
 # ISA support
 
-The hart executes RV32IM, Zicsr and `fence.i` (Zifencei), with minimal M-mode
+The hart executes RV32IMA, Zicsr and `fence.i` (Zifencei), with minimal M-mode
 and U-mode privilege support. Reset starts in M-mode. Machine-level interrupts are
 implemented. S-mode, PMP, and address translation are planned. The cycle and instruction-retirement
 parts of Zicntr are implemented.
 
 ## Conformance
 
-All tests in the pinned `rv32ui-p` and `rv32um-p` suites pass on `createTestBoard`
+All tests in the pinned `rv32ui-p`, `rv32um-p` and `rv32ua-p` suites pass on `createTestBoard`
 in `pnpm test`, including `ma_data` (misaligned accesses), `fence_i` (self-modifying
-code), and all eight M instructions.
+code), all eight M instructions, and all ten A tests.
 The upstream riscv-tests revision is `3df703cd52d5f0d8224e3c50bf03c6cb70efff98`
 (env revision `6de71edb142be36319e380ce782c3d1830c65d68`); see
 [fixture provenance](../tests/fixtures/riscv-tests/README.md).
@@ -44,7 +44,7 @@ and zero as the remainder.
 | CSR                                         | Address         | Behavior                                                                                                                                                                                   |
 | ------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `mstatus`                                   | `0x300`         | Only MIE (bit 3), MPIE (bit 7) and MPP (bits 12:11) exist; other fields read zero. MPP is WARL: U (`00`) and M (`11`) are retained; S (`01`) and reserved (`10`) become U, matching Spike. |
-| `misa`                                      | `0x301`         | Reads `0x40001100` (RV32IM). It is MRW: writes are legal and ignored (WARL), so probing extension support does not trap.                                                                   |
+| `misa`                                      | `0x301`         | Reads `0x40001101` (RV32IMA). It is MRW: writes are legal and ignored (WARL), so probing extension support does not trap.                                                                  |
 | `mie`                                       | `0x304`         | MSIE (bit 3), MTIE (bit 7), and MEIE (bit 11) are writable. Other bits read zero.                                                                                                          |
 | `mtvec`                                     | `0x305`         | MODE 0 selects direct entry and MODE 1 selects vectored entry. Writes clear MODE bit 1, mapping 2 to 0 and 3 to 1.                                                                         |
 | `mscratch`                                  | `0x340`         | Read/write 32-bit scratch register.                                                                                                                                                        |
@@ -87,6 +87,23 @@ that straddle the window boundary, go through the bus as a single access; an unm
 or partially mapped access raises a bus fault. Loads to `x0` still perform the access
 and can fault. Instruction fetches must be four-byte aligned.
 
+### Word atomics
+
+RV32A implements `lr.w`, `sc.w`, `amoswap.w`, `amoadd.w`, `amoxor.w`, `amoand.w`,
+`amoor.w`, `amomin.w`, `amomax.w`, `amominu.w`, and `amomaxu.w`. All require
+four-byte alignment. The `aq` and `rl` bits have no effect on a single hart.
+
+A successful `lr.w` returns the old word and reserves its address, replacing any
+previous reservation. An aligned `sc.w` to that address stores the word and writes
+0 to its destination if the store succeeds. An aligned `sc.w` with no matching
+reservation writes 1 without accessing memory. Every `sc.w` clears the reservation,
+including one that traps. Reset also clears it. Trap entry and `mret` preserve it.
+`sret` is planned with S-mode.
+
+Each AMO reads the old word, stores the result, and returns the old word. LR, SC and
+AMOs use the normal direct RAM window and bus fallback. A bus fault during the read
+or write of an AMO is a store/AMO access fault.
+
 ## Synchronous traps
 
 | Cause | Exception                      | `mtval`                                                                                    |
@@ -95,8 +112,10 @@ and can fault. Instruction fetches must be four-byte aligned.
 | 1     | Instruction access fault       | Fetch address, including an aligned unmapped PC.                                           |
 | 2     | Illegal instruction            | Instruction word, including illegal CSR and privilege accesses.                            |
 | 3     | Breakpoint (`ebreak`)          | Instruction PC, matching Spike.                                                            |
-| 5     | Load access fault              | Faulting data address.                                                                     |
-| 7     | Store access fault             | Faulting data address.                                                                     |
+| 4     | Load address misaligned        | Misaligned `lr.w` address.                                                                 |
+| 5     | Load access fault              | Faulting load or `lr.w` address.                                                           |
+| 6     | Store/AMO address misaligned   | Misaligned `sc.w` or AMO address.                                                          |
+| 7     | Store/AMO access fault         | Faulting store, `sc.w`, or AMO address.                                                    |
 | 8     | Environment call from U-mode   | Zero.                                                                                      |
 | 11    | Environment call from M-mode   | Zero.                                                                                      |
 

@@ -10,7 +10,7 @@ import { createTestBoard, LoadError } from "@benchtop-riscv/machine";
 import type { TestBoard } from "@benchtop-riscv/machine";
 
 /** The ISA the machine implements; it grows with the milestones. */
-export const supportedIsa = "rv32im";
+export const supportedIsa = "rv32ima";
 const sliceBudget = 10_000;
 const stateIntervalMs = 100;
 

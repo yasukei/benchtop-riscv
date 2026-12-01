@@ -1,6 +1,7 @@
 import { BusError, MachineInterrupt } from "@benchtop-riscv/core";
 import type { AccessSize, Bus, InterruptSource, RamWindow, StopReason } from "@benchtop-riscv/core";
 import * as f from "./fields.js";
+import { atomicResult, decodeAtomicOp } from "./atomic.js";
 import { Csrs, Trap } from "./csrs.js";
 
 const budgetStop: StopReason = { kind: "budget" };
@@ -46,12 +47,13 @@ function multiplyDivide(funct3: number, a: number, b: number): number {
   }
 }
 
-/** RV32IM interpreter with M/U privilege and machine trap delivery. */
+/** RV32IMA interpreter with M/U privilege and machine trap delivery. */
 export class Hart {
   readonly x = new Int32Array(32);
   pc = 0;
   instret = 0;
   private privilege: 0 | 3 = 3;
+  private reservation: number | undefined;
   private readonly csrs = new Csrs();
   private readonly interruptSources: ConnectedInterruptSource[] = [];
   // Keep the per-attempt increment and comparison in exact number arithmetic.
@@ -92,6 +94,7 @@ export class Hart {
     this.instret = 0;
     this.privilege = 3;
     this.csrs.reset();
+    this.reservation = undefined;
     this.attemptEpoch = 0n;
     this.attemptOffset = 0;
     for (const source of this.interruptSources) {
@@ -357,6 +360,9 @@ export class Hart {
             break;
         }
         break;
+      case 0x2f:
+        value = this.executeAtomic(word, a >>> 0, b);
+        break;
       case 0x0f:
         if (funct3 !== 0 && funct3 !== 1) return this.illegal(word);
         writesRd = false;
@@ -387,6 +393,35 @@ export class Hart {
     this.pc = next;
     this.instret++;
     this.csrs.countRetirement();
+  }
+
+  private executeAtomic(word: number, address: number, source: number): number {
+    const op = decodeAtomicOp(word);
+    if (op === undefined) return this.illegal(word);
+
+    const reserved = this.reservation === address;
+    if (op === "sc.w") this.reservation = undefined;
+    if ((address & 3) !== 0) throw new Trap(op === "lr.w" ? 4 : 6, address);
+
+    if (op === "lr.w") {
+      const old = this.load(address, 4);
+      this.reservation = address;
+      return old;
+    }
+    if (op === "sc.w" && !reserved) return 1;
+
+    try {
+      if (op === "sc.w") {
+        this.store(address, 4, source);
+        return 0;
+      }
+      const old = this.load(address, 4) | 0;
+      this.store(address, 4, atomicResult(op, old, source));
+      return old;
+    } catch (error) {
+      if (error instanceof BusError) throw new Trap(7, error.address);
+      throw error;
+    }
   }
 
   private load(address: number, size: AccessSize): number {

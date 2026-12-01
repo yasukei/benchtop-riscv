@@ -175,6 +175,22 @@ export function disassemble(word: number, pc?: number): string {
     case "rem":
     case "remu":
       return `${i.op}\t${reg(i.rd)},${reg(i.rs1)},${reg(i.rs2)}`;
+    case "lr.w":
+    case "sc.w":
+    case "amoswap.w":
+    case "amoadd.w":
+    case "amoxor.w":
+    case "amoand.w":
+    case "amoor.w":
+    case "amomin.w":
+    case "amomax.w":
+    case "amominu.w":
+    case "amomaxu.w": {
+      const ordering = (i.aq ? "aq" : "") + (i.rl ? "rl" : "");
+      const mnemonic = ordering ? `${i.op}.${ordering}` : i.op;
+      const source = i.op === "lr.w" ? "" : `${reg(i.rs2)},`;
+      return `${mnemonic}\t${reg(i.rd)},${source}(${reg(i.rs1)})`;
+    }
     case "fence":
       return i.pred === 15 && i.succ === 15
         ? "fence"

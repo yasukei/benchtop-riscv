@@ -1,3 +1,4 @@
+import { decodeAtomicOp } from "./atomic.js";
 import * as f from "./fields.js";
 import type { Instruction } from "./instruction.js";
 
@@ -10,7 +11,7 @@ const multiplyDivide = ["mul", "mulh", "mulhsu", "mulhu", "div", "divu", "rem", 
 const csrRegisters = [undefined, "csrrw", "csrrs", "csrrc"] as const;
 const csrImmediates = ["csrrwi", "csrrsi", "csrrci"] as const;
 
-/** Decode an RV32IM/Zicsr/Zifencei instruction, or preserve an unsupported word as u32. */
+/** Decode an RV32IMA/Zicsr/Zifencei instruction, or preserve an unsupported word as u32. */
 export function decode(word: number): Instruction {
   word >>>= 0;
   const rd = f.rd(word);
@@ -62,6 +63,13 @@ export function decode(word: number): Instruction {
         return { op, rd, rs1, rs2 };
       }
       break;
+    }
+    case 0x2f: {
+      const op = decodeAtomicOp(word);
+      if (op === undefined) break;
+      const aq = (funct7 & 2) !== 0;
+      const rl = (funct7 & 1) !== 0;
+      return op === "lr.w" ? { op, rd, rs1, aq, rl } : { op, rd, rs1, rs2, aq, rl };
     }
     case 0x0f:
       // The ISA requires base implementations to ignore reserved rd/rs1/fm fields.
