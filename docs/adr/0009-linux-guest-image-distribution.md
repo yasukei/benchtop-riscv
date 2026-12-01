@@ -65,18 +65,21 @@ the distributed guest is built and installed, including the pinned Buildroot sou
 Use [Buildroot's `legal-info` output][legal-info] as a starting point and supply any
 required material it omits.
 
-Publish the archive as a public GitHub Release asset in a project-owned source-only
-repository before making its image set public. Commit the archive's versioned download
-URL and SHA-256 with the images and expose the download in the fixture README. Link
-prominently from the root README to that fixture README at the same ref, and state
-that the guest components carry their own licenses. Git recipients, including PR
-users, can then find the corresponding source from the repository download page.
-Keep each archive available for as long as the project offers its binaries.
+In [#79], set up a project-owned source-only repository and publish the archive as a
+public GitHub Release asset before the first public push of its image set, including a
+push for PR review. Commit the archive's versioned download URL and SHA-256 with the
+images and expose the download in the fixture README. Link prominently from the root
+README to that fixture README at the same ref, and state that the guest components carry
+their own licenses. Git recipients, including PR users, can then find the corresponding
+source from the repository download page. Keep each archive available for as long as the
+project offers its binaries.
 
-The production Pages build downloads the pinned source archive from GitHub, checks its
-digest and publishes it beside the image set. The deployed app offers a corresponding
-source download next to **Boot Linux**. Local builds and PR CI can build and test the
-app without retrieving the source archive.
+In [#82], the production Pages build downloads the pinned source archive from GitHub,
+checks its digest and publishes it beside the image set. The deployed app offers a
+corresponding source download next to **Boot Linux**. Local builds and PR CI can build
+and test the app without retrieving the source archive. In [#83], follow the app's
+source link on the deployed site and verify the downloaded archive against the digest
+from the release tag.
 
 ## Alternatives considered
 
