@@ -1,10 +1,12 @@
-import assert from "node:assert/strict";
-import { describe, expect, it } from "vitest";
-import { FdtNode, serializeDtb } from "../../packages/machine/src/dtb.js";
-import { createVirtDtb } from "../../packages/machine/src/virt-dtb.js";
-import type { VirtDtbDescription } from "../../packages/machine/src/virt-dtb.js";
+import { assert, describe, expect, it } from "vitest";
+import { FdtNode, serializeDtb } from "./dtb.js";
+import { createVirtDtb } from "./virt-dtb.js";
+import type { VirtDtbDescription } from "./virt-dtb.js";
 
-const decoder = new TextDecoder("utf-8", { fatal: true });
+function decodeUtf8(bytes: Uint8Array): string {
+  const escaped = Array.from(bytes, (byte) => `%${byte.toString(16).padStart(2, "0")}`).join("");
+  return decodeURIComponent(escaped);
+}
 
 interface Property {
   nameOffset: number;
@@ -36,11 +38,11 @@ function readDtb(blob: Uint8Array) {
   function readString(bytes: Uint8Array, start: number) {
     const end = bytes.indexOf(0, start);
     assert(end >= 0);
-    return { text: decoder.decode(bytes.subarray(start, end)), next: end + 1 };
+    return { text: decodeUtf8(bytes.subarray(start, end)), next: end + 1 };
   }
 
   function alignCursor() {
-    while (cursor % 4 !== 0) assert.equal(blob[cursor++], 0);
+    while (cursor % 4 !== 0) assert.strictEqual(blob[cursor++], 0);
   }
 
   function readNode(parentPath: string): Node {
@@ -57,8 +59,8 @@ function readDtb(blob: Uint8Array) {
         node.children.push(readNode(childParent));
         continue;
       }
-      assert.equal(token, 3);
-      assert.equal(node.children.length, 0);
+      assert.strictEqual(token, 3);
+      assert.strictEqual(node.children.length, 0);
       const length = readCell();
       const nameOffset = readCell();
       const { text: property } = readString(strings, nameOffset);
@@ -70,22 +72,22 @@ function readDtb(blob: Uint8Array) {
     return node;
   }
 
-  assert.equal(readCell(), 1);
+  assert.strictEqual(readCell(), 1);
   const root = readNode("");
-  assert.equal(readCell(), 9);
-  assert.equal(cursor, structureEnd);
+  assert.strictEqual(readCell(), 9);
+  assert.strictEqual(cursor, structureEnd);
   return { root, nodes, strings };
 }
 
 function cells(bytes: Uint8Array): number[] {
-  assert.equal(bytes.length % 4, 0);
+  assert.strictEqual(bytes.length % 4, 0);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   return Array.from({ length: bytes.length / 4 }, (_, index) => view.getUint32(index * 4));
 }
 
 function strings(bytes: Uint8Array): string[] {
-  assert.equal(bytes.at(-1), 0);
-  return decoder.decode(bytes.subarray(0, -1)).split("\0");
+  assert.strictEqual(bytes.at(-1), 0);
+  return decodeUtf8(bytes.subarray(0, -1)).split("\0");
 }
 
 const stringProperties = new Set([
