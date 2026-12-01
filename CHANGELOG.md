@@ -8,10 +8,6 @@ Until 1.0.0, any release may break compatibility.
 
 ## [Unreleased]
 
-### Added
-
-- Committed RV32M, RV32A, machine-mode and supervisor-mode riscv-tests fixtures, with conformance inventory checks for all five suites.
-
 ## [0.1.0] - 2026-12-01
 
 First release (Milestone 1). Bare-metal RV32I programs run on a test board with minimal
