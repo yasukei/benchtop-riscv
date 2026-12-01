@@ -8,6 +8,11 @@ export const SupervisorInterrupt = { SSIP: 1, STIP: 5, SEIP: 9 } as const;
 /** Pending lines that can be driven by a device. */
 export type InterruptLine = MachineInterrupt | typeof SupervisorInterrupt.SEIP;
 
+/** A level-triggered input that a device can assert or deassert. */
+export interface LevelInterruptLine {
+  setLevel(asserted: boolean): void;
+}
+
 /** The hart connection owned by one interrupt source. */
 export interface InterruptSource {
   /** Set or clear this source's contribution to a pending line. */

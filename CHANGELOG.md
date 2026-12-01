@@ -8,6 +8,10 @@ Until 1.0.0, any release may break compatibility.
 
 ## [Unreleased]
 
+### Added
+
+- Single-hart SiFive-layout PLIC device with level-triggered inputs and machine and supervisor interrupt contexts.
+
 ## [0.2.0] - 2026-12-01
 
 Milestone 2 adds single-hart RV32IMA with machine, supervisor and user modes. The test

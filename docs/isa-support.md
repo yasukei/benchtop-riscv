@@ -214,6 +214,47 @@ tick is 10 attempts after the write. A successful ELF load resets `mtime` and
 `msip` to zero, restarts the phase and clears both interrupt lines. This board
 resets `mtimecmp` to all ones. A rejected load preserves the CLINT state.
 
+## Platform-level interrupt controller
+
+The single-hart SiFive-layout PLIC implements source IDs 1–95, including UART0's
+source 10. Source 0 is reserved. Each priority and threshold keeps its low three
+bits. Priority 0 suppresses the interrupt. The device exposes the nonzero
+source count as `sourceCount` for the device tree's `riscv,ndev`.
+
+| Register                   | Offset                                 |
+| -------------------------- | -------------------------------------- |
+| Source priority            | `0x000000 + 4 * id`                    |
+| Pending bits               | `0x001000 + 4 * word`                  |
+| Per-context enable bits    | `0x002000 + 0x80 * context + 4 * word` |
+| Per-context threshold      | `0x200000 + 0x1000 * context`          |
+| Per-context claim/complete | `0x200004 + 0x1000 * context`          |
+
+Context 0 drives MEIP and context 1 drives SEIP. Pending and enable bits use
+three 32-bit words, with source `id` at bit `id % 32` in word `floor(id / 32)`.
+Source 0 always reads zero. Pending registers are read-only. Aligned word reads
+of reserved offsets return zero and writes are ignored. The base must be
+word-aligned. Narrow or unaligned accesses raise an access fault.
+
+An asserted input latches a request whenever the source is free to issue one,
+even with no enabled context. The request remains pending after deassertion,
+as in both [QEMU v10.2.0][qemu-plic] and the [PLIC specification][plic-spec].
+The PLIC uses QEMU's threshold rule. Both notification and claim require an
+enabled pending source with a priority strictly above the context's threshold.
+A claim at threshold 7 always returns 0. The PLIC specification permits such a
+claim to return a source for polling.
+
+A claim returns the highest-priority eligible source, with the lowest ID winning
+ties. A successful claim clears the pending bit for both contexts and holds the
+source until completion. It returns 0 when no source is eligible. Either context
+can complete an outstanding source by writing its ID. Completion re-arms the
+source and immediately latches a new request if the input is still high, as
+specified by the PLIC level gateway. An MMIO change first affects interrupt
+delivery at the next attempt boundary (ADR 0008). Reset clears the register
+state, remembered input levels, outstanding claims and hart lines.
+
+[qemu-plic]: https://github.com/qemu/qemu/blob/v10.2.0/hw/intc/sifive_plic.c
+[plic-spec]: https://github.com/riscv/riscv-plic-spec/blob/master/riscv-plic.adoc
+
 ## Execution budget
 
 `reset(pc)` clears the integer registers, mutable CSRs, retired-instruction counter,
