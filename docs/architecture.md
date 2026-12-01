@@ -2,8 +2,10 @@
 
 benchtop-riscv is a browser-based RISC-V emulator. In 0.2.0, users can load and run a
 bare-metal RV32IMA ELF and inspect the hart state in the browser. M3 adds firmware and
-kernel loading and a guest console. See [ISA support](isa-support.md) and the
-[changelog](../CHANGELOG.md) for details on the current release.
+kernel loading and a guest console.
+
+The sections below describe the target design across milestones M0–M3. For details on
+the current release, see [ISA support](isa-support.md) and the [changelog](../CHANGELOG.md).
 
 ## Goals by milestone
 
