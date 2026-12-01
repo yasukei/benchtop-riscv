@@ -6,17 +6,46 @@ export class Trap {
   ) {}
 }
 
-/** Minimal M-mode CSR state; guest access checks live in the SYSTEM executor. */
+/** CSR state. Guest access checks live in the SYSTEM executor. */
 export class Csrs {
   mstatus = 0;
   mtvec = 0;
+  mcounteren = 0;
   mscratch = 0;
   mepc = 0;
   mcause = 0;
   mtval = 0;
+  private cycleLow = 0;
+  private cycleHigh = 0;
+  private instretLow = 0;
+  private instretHigh = 0;
+  // A write to either half overrides the corresponding increment for this instruction.
+  private cycleWritten = false;
+  private instretWritten = false;
 
   reset(): void {
     this.mstatus = this.mtvec = this.mscratch = this.mepc = this.mcause = this.mtval = 0;
+    this.mcounteren = 0;
+    this.cycleLow = this.cycleHigh = this.instretLow = this.instretHigh = 0;
+    this.cycleWritten = this.instretWritten = false;
+  }
+
+  countAttempt(): void {
+    if (this.cycleWritten) {
+      this.cycleWritten = false;
+      return;
+    }
+    this.cycleLow = (this.cycleLow + 1) >>> 0;
+    if (this.cycleLow === 0) this.cycleHigh = (this.cycleHigh + 1) >>> 0;
+  }
+
+  countRetirement(): void {
+    if (this.instretWritten) {
+      this.instretWritten = false;
+      return;
+    }
+    this.instretLow = (this.instretLow + 1) >>> 0;
+    if (this.instretLow === 0) this.instretHigh = (this.instretHigh + 1) >>> 0;
   }
 
   /** Undefined means the CSR does not exist, including for write-only instructions. */
@@ -34,6 +63,8 @@ export class Csrs {
         return 0;
       case 0x305:
         return this.mtvec;
+      case 0x306:
+        return this.mcounteren;
       case 0x340:
         return this.mscratch;
       case 0x341:
@@ -42,6 +73,18 @@ export class Csrs {
         return this.mcause;
       case 0x343:
         return this.mtval;
+      case 0xb00: // mcycle
+      case 0xc00: // cycle
+        return this.cycleLow;
+      case 0xb02: // minstret
+      case 0xc02: // instret
+        return this.instretLow;
+      case 0xb80: // mcycleh
+      case 0xc80: // cycleh
+        return this.cycleHigh;
+      case 0xb82: // minstreth
+      case 0xc82: // instreth
+        return this.instretHigh;
       default:
         return undefined;
     }
@@ -57,6 +100,9 @@ export class Csrs {
       case 0x305:
         this.mtvec = (value & ~3) >>> 0;
         break;
+      case 0x306:
+        this.mcounteren = value & 7;
+        break;
       case 0x340:
         this.mscratch = value;
         break;
@@ -68,6 +114,22 @@ export class Csrs {
         break;
       case 0x343:
         this.mtval = value;
+        break;
+      case 0xb00:
+        this.cycleLow = value;
+        this.cycleWritten = true;
+        break;
+      case 0xb02:
+        this.instretLow = value;
+        this.instretWritten = true;
+        break;
+      case 0xb80:
+        this.cycleHigh = value;
+        this.cycleWritten = true;
+        break;
+      case 0xb82:
+        this.instretHigh = value;
+        this.instretWritten = true;
         break;
     }
   }

@@ -46,18 +46,19 @@ export class Hart {
       if ((this.pc & 3) !== 0) throw new Trap(0, this.pc);
       const word = this.load(this.pc, 4);
       fetching = false;
-      return this.execute(word);
+      this.execute(word);
     } catch (error) {
       if (error instanceof Trap) this.enterTrap(error.cause, error.value);
       else if (error instanceof BusError) {
         this.enterTrap(fetching ? 1 : error.access === "load" ? 5 : 7, error.address);
       } else throw error;
-      return budgetStop;
     }
+    this.csrs.countAttempt();
+    return budgetStop;
   }
 
   // Extract fields directly: decode() produces objects intended for tooling, not this hot path.
-  private execute(word: number): StopReason {
+  private execute(word: number): void {
     const rd = f.rd(word);
     const a = this.x[f.rs1(word)]!;
     const b = this.x[f.rs2(word)]!;
@@ -243,7 +244,7 @@ export class Hart {
     if (writesRd && rd !== 0) this.x[rd] = value | 0;
     this.pc = next;
     this.instret++;
-    return budgetStop;
+    this.csrs.countRetirement();
   }
 
   private load(address: number, size: AccessSize): number {
@@ -281,6 +282,12 @@ export class Hart {
     const operation = funct3 & 3;
     if (operation === 0 || this.privilege < ((address >>> 8) & 3)) {
       return this.illegal(word);
+    }
+    // RV32 user counters occupy 0xc00–0xc1f and 0xc80–0xc9f.
+    // The low five address bits select the enable bit for either half.
+    if (this.privilege === 0 && (address & 0xf60) === 0xc00) {
+      const enable = 1 << (address & 31);
+      if ((this.csrs.mcounteren & enable) === 0) return this.illegal(word);
     }
     const source = f.rs1(word);
     const value = funct3 >= 5 ? source : this.x[source]!;

@@ -89,6 +89,10 @@ describe("disassemble", () => {
     [0xc00025f3, "rdcycle\ta1"],
     [0xc000a573, "csrrs\ta0,cycle,ra"],
     [0xb0002573, "csrr\ta0,mcycle"],
+    [0xb0202573, "csrr\ta0,minstret"],
+    [0xb8002573, "csrr\ta0,mcycleh"],
+    [0xb8202573, "csrr\ta0,minstreth"],
+    [0x30602573, "csrr\ta0,mcounteren"],
   ] as const)("formats counter access %i like objdump 2.40", (word, expected) => {
     expect(disassemble(word)).toBe(expected);
   });
