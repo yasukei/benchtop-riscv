@@ -1,8 +1,8 @@
 # ISA support
 
 The hart executes RV32I, Zicsr and `fence.i` (Zifencei), with minimal M-mode
-and U-mode privilege support. Reset starts in M-mode. S-mode, interrupts, PMP,
-and address translation are not implemented yet. The cycle and instruction-retirement
+and U-mode privilege support. Reset starts in M-mode. Machine-level interrupts are
+implemented. S-mode, PMP, and address translation are planned. The cycle and instruction-retirement
 parts of Zicntr are implemented.
 
 ## Conformance
@@ -41,12 +41,13 @@ riscv-arch-test are not covered.
 | ------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `mstatus`                                   | `0x300`         | Only MIE (bit 3), MPIE (bit 7) and MPP (bits 12:11) exist; other fields read zero. MPP is WARL: U (`00`) and M (`11`) are retained; S (`01`) and reserved (`10`) become U, matching Spike. |
 | `misa`                                      | `0x301`         | Reads `0x40000100` (RV32I). It is MRW: writes are legal and ignored (WARL), so probing extension support does not trap.                                                                    |
-| `mie`                                       | `0x304`         | Minimal WARL register: reads zero and ignores writes until interrupts are added in M2. Required by the unprotected `csrwi mie, 0` in env/p startup.                                        |
-| `mtvec`                                     | `0x305`         | Direct mode only: low two mode bits are WARL and always read zero.                                                                                                                         |
+| `mie`                                       | `0x304`         | MSIE (bit 3), MTIE (bit 7), and MEIE (bit 11) are writable. Other bits read zero.                                                                                                          |
+| `mtvec`                                     | `0x305`         | MODE 0 selects direct entry and MODE 1 selects vectored entry. Writes clear MODE bit 1, mapping 2 to 0 and 3 to 1.                                                                         |
 | `mscratch`                                  | `0x340`         | Read/write 32-bit scratch register.                                                                                                                                                        |
 | `mepc`                                      | `0x341`         | Read/write exception PC; bits 1:0 always read zero (IALIGN=32).                                                                                                                            |
 | `mcause`                                    | `0x342`         | Read/write 32-bit trap cause.                                                                                                                                                              |
 | `mtval`                                     | `0x343`         | Read/write 32-bit trap value.                                                                                                                                                              |
+| `mip`                                       | `0x344`         | MSIP (bit 3), MTIP (bit 7), and MEIP (bit 11) reflect the device lines. CSR writes are legal and ignored. Other bits read zero.                                                            |
 | `mvendorid`, `marchid`, `mimpid`, `mhartid` | `0xf11`–`0xf14` | Read-only; read zero.                                                                                                                                                                      |
 
 All mutable CSR state resets to zero. Address bits 11:10 determine read-only
@@ -60,7 +61,7 @@ the implemented CSRs have no read side effects. Unsupported probes such as
 ## Counter CSRs
 
 `mcycle`/`mcycleh` (`0xb00`/`0xb80`) are the low and high halves of the
-64-bit instruction-attempt counter, which includes attempts that trap.
+64-bit instruction-attempt counter, which includes synchronous traps and interrupt entry.
 `minstret`/`minstreth` (`0xb02`/`0xb82`) are the halves of the 64-bit
 instruction-retirement counter. M-mode can read and write either half. Each
 counter wraps at 64 bits. An instruction that writes either half suppresses
@@ -97,22 +98,38 @@ and can fault. Instruction fetches must be four-byte aligned.
 
 Trap entry saves the trapping PC in `mepc` (aligned to IALIGN=32), records
 `mcause` and `mtval`, copies MIE to MPIE, clears MIE, saves the current privilege
-in MPP, and enters M-mode at `mtvec`. A fetch bus fault retains its fetch context
+in MPP, and enters M-mode at `mtvec.BASE`. A fetch bus fault retains its fetch context
 and therefore cannot become a load access fault. Integer destination registers
 are unchanged by trapping instructions.
 
 `mret` restores privilege from MPP, copies MPIE to MIE, sets MPIE to one, clears
 MPP to U, and resumes at `mepc`. In U-mode, `mret` and `wfi` are illegal.
 
+## Machine interrupts
+
+Before fetching an instruction, the hart checks for a line that is both pending in
+`mip` and enabled in `mie`. In M-mode, `mstatus.MIE` must be set. In U-mode, MIE
+does not gate delivery. Machine external (cause 11) has priority over machine software
+(cause 3), followed by machine timer (cause 7).
+
+Interrupt entry uses the same privilege and `mstatus` updates as synchronous trap entry.
+It saves the interrupted instruction's PC in `mepc`, sets `mtval` to zero and records
+`0x80000000 | cause` in `mcause`. Direct entry targets `mtvec.BASE`. Vectored entry
+targets `mtvec.BASE + 4 * cause` for interrupts and `mtvec.BASE` for synchronous
+exceptions. The source controls when its pending line clears. M-mode `wfi` continues
+to retire as a no-op.
+
+An interrupt source can drive lines and schedule changes on the
+[device attempt clock](adr/0008-device-attempt-clock-and-interrupt-deadlines.md).
+
 ## Execution budget
 
 `reset(pc)` clears the integer registers, mutable CSRs and retired-instruction
-counter, sets M-mode, and normalizes the PC to an unsigned 32-bit value.
-`run(budget)` accepts a nonnegative safe integer and counts instruction
-**attempts**, including trapping attempts, rather than retirements. It returns
-`budget` after exactly that many attempts, even when a trap handler repeatedly
-traps. A zero budget does nothing. `step()` attempts one instruction and returns
-`budget`, after trap entry if that instruction traps. The host-visible
+counter, resets the device clock and interrupt lines, sets M-mode, and normalizes
+the PC to an unsigned 32-bit value. `run(budget)` accepts a nonnegative safe integer.
+Each retired instruction, synchronous exception and interrupt entry consumes one unit.
+It returns `budget` after exactly that many attempts. A zero budget does nothing.
+`step()` performs one attempt and returns `budget`. The host-visible
 `Hart.instret` counts retirements since reset independently of guest writes to
 `minstret`.
 Writes by guest instructions to `x0` are discarded. Unexpected host errors still

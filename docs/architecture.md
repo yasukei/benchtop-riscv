@@ -55,9 +55,9 @@ direction is enforced by dependency-cruiser (`.dependency-cruiser.js`); see
 - The Worker runs the machine in slices: `run(budget)` executes up to `budget` instructions
   and returns a `StopReason`. Between slices the Worker handles messages (pause, step, UART
   input) and posts output and state.
-- Emulated time is derived from the instruction count, never from the host clock
-  ([ADR 0003](adr/0003-virtual-time.md)). The Worker decides how many slices to run per
-  real-time interval.
+- Emulated time follows the [virtual-time policy](adr/0003-virtual-time.md).
+  Devices use the [attempt clock and interrupt deadlines](adr/0008-device-attempt-clock-and-interrupt-deadlines.md).
+  The Worker decides how many slices to run per real-time interval.
 
 ## Hart and bus
 
@@ -67,7 +67,7 @@ direction is enforced by dependency-cruiser (`.dependency-cruiser.js`); see
 - The hart sees physical memory through the `Bus` interface in `core`. RAM gets a fast path
   (direct typed-array access) so that ordinary loads and stores do not go through dynamic
   dispatch; MMIO devices go through the bus.
-- Traps are raised by throwing a trap object inside the hart and caught in the execution
+- Synchronous traps are raised by throwing a trap object inside the hart and caught in the execution
   loop. Traps are rare compared to instructions, so this keeps the common path simple.
 - Interrupt sources (CLINT, PLIC) drive the hart's pending bits through an interface defined
   in `core`, so `riscv` never imports `devices`.
