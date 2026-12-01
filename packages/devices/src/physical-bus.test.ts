@@ -86,6 +86,25 @@ describe("PhysicalBus", () => {
     expect(mapped.store).not.toHaveBeenCalled();
   });
 
+  it("routes page-table accesses to RAM and rejects them for MMIO", () => {
+    const bus = new PhysicalBus();
+    const ram = new Ram(0x1000, 4);
+    const mmio = device(4);
+    bus.map(ram.base, ram);
+    bus.map(0x2000, mmio);
+
+    bus.store(ram.base, 4, 0x1234, "page-table");
+    expect(bus.load(ram.base, 4, "page-table")).toBe(0x1234);
+    expect(() => bus.load(0x2000, 4, "page-table")).toThrow(
+      expect.objectContaining({ address: 0x2000, access: "load" }),
+    );
+    expect(() => bus.store(0x2000, 4, 0, "page-table")).toThrow(
+      expect.objectContaining({ address: 0x2000, access: "store" }),
+    );
+    expect(mmio.load).not.toHaveBeenCalled();
+    expect(mmio.store).not.toHaveBeenCalled();
+  });
+
   it("accepts the last physical byte but rejects mappings and accesses that wrap", () => {
     const bus = new PhysicalBus();
     const mapped = device(4, 0xff);

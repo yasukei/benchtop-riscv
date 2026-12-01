@@ -65,7 +65,7 @@ class TestBoardImpl implements TestBoard {
         throw new LoadError("segment-outside-ram", "Loadable segment does not fit in board RAM");
       }
     }
-    // This board executes at physical addresses, without virtual address translation.
+    // The hart starts in M-mode, where the ELF entry is a physical address.
     if (
       !elf.segments.some(
         (segment) => elf.entry >= segment.paddr && elf.entry < segment.paddr + segment.memSize,

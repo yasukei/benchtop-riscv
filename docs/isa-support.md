@@ -1,17 +1,18 @@
 # ISA support
 
-In 0.2.0, the single hart executes RV32IMA, Zicsr and `fence.i` (Zifencei) with
+The single hart executes RV32IMA, Zicsr and `fence.i` (Zifencei) with
 M-, S- and U-mode support. Reset starts in M-mode, and eligible exceptions and
-interrupts can be delegated to S-mode. Address translation is Bare, and PMP CSRs
-store configuration without enforcing it. Zicntr provides cycle and
-instruction-retirement counters and exposes the test board's CLINT clock.
+interrupts can be delegated to S-mode. The hart supports Bare and Sv32 address
+translation. PMP CSRs store configuration, and memory accesses ignore it.
+Zicntr provides cycle and instruction-retirement counters and exposes the test
+board's CLINT clock.
 
 ## Conformance
 
-All tests in the pinned `rv32ui-p`, `rv32um-p`, `rv32ua-p` and `rv32mi-p` suites pass on
-`createTestBoard` in `pnpm test`. `rv32mi-p-illegal` exercises its S-mode and TVM
-checks because MPP can represent S-mode and MXR is writable. All five enabled
-`rv32si-p` tests pass. `rv32si-p-dirty` needs Sv32 translation (M3).
+All tests in the pinned `rv32ui-p`, `rv32um-p`, `rv32ua-p`, `rv32mi-p` and
+`rv32si-p` suites pass on `createTestBoard` in `pnpm test`, including
+`rv32si-p-dirty`. `rv32mi-p-illegal` exercises its S-mode and TVM checks because
+MPP can represent S-mode and MXR is writable.
 The upstream riscv-tests revision is `3df703cd52d5f0d8224e3c50bf03c6cb70efff98`
 (env revision `6de71edb142be36319e380ce782c3d1830c65d68`); see
 [fixture provenance](../tests/fixtures/riscv-tests/README.md).
@@ -41,7 +42,7 @@ and zero as the remainder.
 | CSR       | `csrrw`, `csrrs`, `csrrc`, `csrrwi`, `csrrsi`, `csrrci` | Swap returns the old value; set/clear suppress writes for encoded `rs1=x0` or `uimm=0`. A nonzero source register holding zero still requests a write. |
 | Privilege | `mret`                                                  | M-mode only. Restores privilege from MPP and PC from `mepc`.                                                                                           |
 | Privilege | `sret`                                                  | Legal in M-mode and in S-mode when TSR is clear. Restores privilege from SPP and PC from `sepc`.                                                       |
-| Privilege | `sfence.vma`                                            | A no-op in M-mode and in S-mode when TVM is clear. Illegal in U-mode.                                                                                  |
+| Privilege | `sfence.vma`                                            | Legal in M-mode and in S-mode when TVM is clear. Illegal in U-mode. The hart walks the page tables on each translated access.                          |
 | Privilege | `wfi`                                                   | A no-op in M-mode and in S-mode when TW is clear. Illegal in U-mode.                                                                                   |
 
 ## Machine CSRs
@@ -50,7 +51,7 @@ and zero as the remainder.
 | ------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `mstatus`                                   | `0x300`         | MIE (3), MPIE (7), MPP (12:11), MPRV (17), TVM (20), TW (21), TSR (22) and the writable `sstatus` fields. MPP retains U (`00`), S (`01`) and M (`11`). Reserved `10` becomes U. Other fields read zero. |
 | `misa`                                      | `0x301`         | Reads `0x40141101` (RV32IMA with S- and U-mode). Writes are legal and ignored (WARL).                                                                                                                   |
-| `medeleg`                                   | `0x302`         | Bits 0–9 can delegate implemented exceptions to S-mode. Other bits read zero, including the M-mode environment call (11).                                                                               |
+| `medeleg`                                   | `0x302`         | Bits 0–9, 12, 13 and 15 can delegate implemented exceptions to S-mode. Other bits read zero, including the M-mode environment call (11).                                                                |
 | `mideleg`                                   | `0x303`         | Bits 1 (SSI), 5 (STI) and 9 (SEI) can delegate interrupts to S-mode. Other bits read zero.                                                                                                              |
 | `mie`                                       | `0x304`         | Bits 1 (SSI), 3 (MSI), 5 (STI), 7 (MTI), 9 (SEI) and 11 (MEI) are writable. Other bits read zero.                                                                                                       |
 | `mtvec`                                     | `0x305`         | MODE 0 selects direct entry and MODE 1 selects vectored entry. Writes clear MODE bit 1, mapping 2 to 0 and 3 to 1.                                                                                      |
@@ -74,26 +75,24 @@ the implemented CSRs have no read side effects. Unsupported probes such as
 
 Setting L locks an entry's configuration byte and address register against writes
 until reset. A locked TOR entry also locks the preceding address register when one
-exists. Memory accesses ignore PMP configuration and `mstatus.MPRV`.
+exists.
 
 ## Supervisor CSRs
 
 These CSRs are accessible in S- and M-mode. TVM also blocks S-mode access to `satp`.
 
-| CSR          | Address | Behavior                                                                                                                                    |
-| ------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sstatus`    | `0x100` | View of SIE (1), SPIE (5), SPP (8), SUM (18) and MXR (19) in `mstatus`. SUM reads zero while `satp.MODE` is fixed to Bare. MXR is writable. |
-| `sie`        | `0x104` | Read/write view of the `mie` bits selected by `mideleg`. Other bits read zero.                                                              |
-| `stvec`      | `0x105` | Supervisor trap vector with the same MODE rules as `mtvec`.                                                                                 |
-| `scounteren` | `0x106` | CY (0), TM (1) and IR (2) gate U-mode counter access together with `mcounteren`.                                                            |
-| `sscratch`   | `0x140` | Read/write 32-bit scratch register.                                                                                                         |
-| `sepc`       | `0x141` | Read/write exception PC with bits 1:0 fixed to zero (IALIGN=32).                                                                            |
-| `scause`     | `0x142` | Read/write 32-bit trap cause.                                                                                                               |
-| `stval`      | `0x143` | Read/write 32-bit trap value.                                                                                                               |
-| `sip`        | `0x144` | Read view of the `mip` bits selected by `mideleg`. A write affects only delegated SSIP.                                                     |
-| `satp`       | `0x180` | Reads zero (Bare). Writes selecting Sv32 have no effect.                                                                                    |
-
-MPRV, SUM and MXR have no effect on memory accesses before Sv32 is implemented.
+| CSR          | Address | Behavior                                                                                                            |
+| ------------ | ------- | ------------------------------------------------------------------------------------------------------------------- |
+| `sstatus`    | `0x100` | Read/write view of SIE (1), SPIE (5), SPP (8), SUM (18) and MXR (19) in `mstatus`.                                  |
+| `sie`        | `0x104` | Read/write view of the `mie` bits selected by `mideleg`. Other bits read zero.                                      |
+| `stvec`      | `0x105` | Supervisor trap vector with the same MODE rules as `mtvec`.                                                         |
+| `scounteren` | `0x106` | CY (0), TM (1) and IR (2) gate U-mode counter access together with `mcounteren`.                                    |
+| `sscratch`   | `0x140` | Read/write 32-bit scratch register.                                                                                 |
+| `sepc`       | `0x141` | Read/write exception PC with bits 1:0 fixed to zero (IALIGN=32).                                                    |
+| `scause`     | `0x142` | Read/write 32-bit trap cause.                                                                                       |
+| `stval`      | `0x143` | Read/write 32-bit trap value.                                                                                       |
+| `sip`        | `0x144` | Read view of the `mip` bits selected by `mideleg`. A write affects only delegated SSIP.                             |
+| `satp`       | `0x180` | MODE (31) selects Bare (0) or Sv32 (1). Sv32 retains all 22 bits of the root PPN. ASIDLEN is zero. Bare reads zero. |
 
 ## Counter CSRs
 
@@ -117,11 +116,36 @@ illegal-instruction exception on either read.
 
 ## Memory access
 
-`Hart` accepts a bus and an optional direct RAM window. An access uses the byte array
+`Hart` accepts a bus and an optional direct RAM window. A physical access uses the byte array
 only if **all** its bytes are inside the window. Other accesses, including accesses
 that straddle the window boundary, go through the bus as a single access; an unmapped
 or partially mapped access raises a bus fault. Loads to `x0` still perform the access
 and can fault. Instruction fetches must be four-byte aligned.
+
+### Sv32
+
+S-mode and U-mode use two-level page tables when `satp.MODE` selects Sv32. Leaf
+entries map either 4 KiB pages or aligned 4 MiB megapages. M-mode fetches use
+physical addresses. With MPRV set, M-mode data accesses, including LR/SC and AMOs,
+use MPP as their effective privilege. With MPP set to S or U, they follow that
+mode's translation and permission rules. Trap delegation uses the hart's
+actual privilege.
+
+SUM enables S-mode data access to user pages. S-mode fetches require supervisor
+pages, and U-mode accesses require user pages. MXR allows loads, including LR,
+from execute-only pages. Stores, SC and AMOs require write permission.
+
+The hart updates A on permitted accesses and sets D on stores, SC and AMOs. A
+translated SC can set D before its reservation is checked. The page walker uses
+the bus for physical PTE reads and A/D writes. The physical bus routes those
+accesses only to RAM. A bus fault during the walk or an address at or above
+4 GiB raises an access fault for the original operation.
+Invalid PTEs, disallowed accesses and misaligned megapages raise page faults.
+The trap value records the virtual address.
+
+A misaligned load or store spanning two pages is split into byte accesses.
+A fault reports the virtual address of the failing byte. Earlier bytes of a
+store may already have been written.
 
 ### Word atomics
 
@@ -129,10 +153,10 @@ RV32A implements `lr.w`, `sc.w`, `amoswap.w`, `amoadd.w`, `amoxor.w`, `amoand.w`
 `amoor.w`, `amomin.w`, `amomax.w`, `amominu.w`, and `amomaxu.w`. All require
 four-byte alignment. The `aq` and `rl` bits have no effect on a single hart.
 
-A successful `lr.w` returns the old word and reserves its address, replacing any
-previous reservation. An aligned `sc.w` to that address stores the word and writes
-0 to its destination if the store succeeds. An aligned `sc.w` with no matching
-reservation writes 1 without accessing memory. Every `sc.w` clears the reservation,
+A successful `lr.w` returns the old word and reserves its physical address, replacing
+any previous reservation. An aligned `sc.w` checks translation and permissions
+before comparing the physical address. It writes 0 to its destination if the store
+succeeds or 1 if the reservation check fails. Every `sc.w` clears the reservation,
 including one that traps. Reset also clears it. Trap entry, `mret` and `sret`
 preserve it.
 
@@ -155,6 +179,9 @@ or write of an AMO is a store/AMO access fault.
 | 8     | Environment call from U-mode   | Zero.                                                                                      |
 | 9     | Environment call from S-mode   | Zero.                                                                                      |
 | 11    | Environment call from M-mode   | Zero.                                                                                      |
+| 12    | Instruction page fault         | Faulting virtual fetch address.                                                            |
+| 13    | Load page fault                | Faulting virtual load or LR address.                                                       |
+| 15    | Store/AMO page fault           | Faulting virtual store, SC or AMO address.                                                 |
 
 An exception from S- or U-mode enters S-mode if its `medeleg` bit is set.
 Any other exception enters M-mode. Trap entry records the PC aligned to IALIGN=32,

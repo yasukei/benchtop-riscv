@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
-import { PhysicalBus, Ram } from "@benchtop-riscv/devices";
+import { describe, expect, it, vi } from "vitest";
+import { Clint, PhysicalBus, Ram } from "@benchtop-riscv/devices";
 import { Hart } from "@benchtop-riscv/riscv";
+import { encodeI } from "../../packages/riscv/src/encoding.test-support.js";
 
 describe("hart with real RAM and physical bus", () => {
   it.each([true, false])("runs a program with direct RAM enabled: %s", (direct) => {
@@ -49,5 +50,51 @@ describe("hart with real RAM and physical bus", () => {
     expect(hart.instret).toBe(0);
     expect(hart.x[2]).toBe(-1);
     expect(ram.bytes[15]).toBe(0);
+  });
+
+  it("raises an access fault without touching MMIO during a page-table walk", () => {
+    const bus = new PhysicalBus();
+    const ram = new Ram(0x8000_0000, 0x1000);
+    const hart = new Hart(bus, ram);
+    const clintBase = 0x0200_0000;
+    const timerOffset = 0x4000;
+    const interrupt = hart.connectInterruptSource(() => clint.updateTimerInterrupt());
+    const clint = new Clint(clintBase, 10n, interrupt);
+    bus.map(ram.base, ram);
+    bus.map(clint.base, clint);
+
+    const pc = 0x84;
+    const setupOffset = 0x100;
+    const trapOffset = 0x200;
+    const setup = [
+      encodeI(0x73, 1, 0, 1, 0x180), // satp
+      encodeI(0x73, 1, 0, 2, 0x300), // mstatus
+      encodeI(0x73, 1, 0, 3, 0x341), // mepc
+      encodeI(0x73, 1, 0, 4, 0x305), // mtvec
+      0x30200073, // mret
+    ];
+    setup.forEach((word, index) => ram.store(setupOffset + index * 4, 4, word));
+    ram.store(pc, 4, 0x00000013); // nop if the MMIO value were treated as a PTE
+    ram.store(trapOffset, 4, encodeI(0x73, 2, 5, 0, 0x342)); // mcause
+    ram.store(trapOffset + 4, 4, encodeI(0x73, 2, 6, 0, 0x343)); // mtval
+    hart.reset(ram.base + setupOffset);
+    clint.store(timerOffset, 4, 0x2000_000b); // Looks like an executable megapage with A clear.
+    const readDevice = vi.spyOn(clint, "load");
+    const writeDevice = vi.spyOn(clint, "store");
+    hart.x[1] = 0x8000_0000 + (clint.base + timerOffset) / 4096;
+    hart.x[2] = 1 << 11; // MPP=S
+    hart.x[3] = pc;
+    hart.x[4] = ram.base + trapOffset;
+
+    hart.run(setup.length);
+    expect(hart.pc).toBe(pc);
+    hart.step();
+    expect(hart.pc).toBe(ram.base + trapOffset);
+    expect(hart.instret).toBe(setup.length);
+    hart.run(2);
+    expect(hart.x[5]).toBe(1);
+    expect(hart.x[6]).toBe(pc);
+    expect(readDevice).not.toHaveBeenCalled();
+    expect(writeDevice).not.toHaveBeenCalled();
   });
 });

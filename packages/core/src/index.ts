@@ -1,7 +1,7 @@
 /** Stable package identity. */
 export const packageName = "@benchtop-riscv/core";
 export { BusError } from "./bus.js";
-export type { AccessSize, Bus, Device, RamWindow } from "./bus.js";
+export type { AccessSize, Bus, BusAccessKind, Device, RamWindow } from "./bus.js";
 export { MachineInterrupt, SupervisorInterrupt } from "./interrupts.js";
 export type {
   InterruptLine,

@@ -1,5 +1,5 @@
 import { MachineInterrupt } from "@benchtop-riscv/core";
-import type { AccessSize } from "@benchtop-riscv/core";
+import type { AccessSize, BusAccessKind } from "@benchtop-riscv/core";
 import { describe, expect, it, vi } from "vitest";
 import { encodeI, encodeS } from "./encoding.test-support.js";
 import { Hart } from "./hart.js";
@@ -156,9 +156,9 @@ describe("device attempt clock and deadlines", () => {
     class DeadlineBus extends FakeBus {
       onStore: () => void = () => {};
 
-      override store(address: number, size: AccessSize, value: number): void {
-        super.store(address, size, value);
-        this.onStore();
+      override store(address: number, size: AccessSize, value: number, kind?: BusAccessKind): void {
+        super.store(address, size, value, kind);
+        if (kind === undefined) this.onStore();
       }
     }
 

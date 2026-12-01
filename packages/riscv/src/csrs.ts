@@ -8,22 +8,21 @@ const ssip = 1 << SupervisorInterrupt.SSIP;
 const supervisorInterruptMask =
   ssip | (1 << SupervisorInterrupt.STIP) | (1 << SupervisorInterrupt.SEIP);
 const interruptMask = machineInterruptMask | supervisorInterruptMask;
-// Causes 0–9 are the implemented exceptions that can originate below M-mode.
-const delegatableExceptions = 0x3ff;
+const delegatableExceptions = 0x3ff | (1 << 12) | (1 << 13) | (1 << 15);
 
 export const mstatusSie = 1 << 1;
 export const mstatusSpie = 1 << 5;
 export const mstatusSpp = 1 << 8;
-const mstatusMxr = 1 << 19;
+export const mstatusMxr = 1 << 19;
 export const mstatusTvm = 1 << 20;
 export const mstatusTsr = 1 << 22;
 export const mstatusMie = 1 << 3;
 export const mstatusMpie = 1 << 7;
 export const mstatusMpp = 3 << 11;
 export const mstatusMprv = 1 << 17;
+export const mstatusSum = 1 << 18;
 export const mstatusTw = 1 << 21;
-// SUM is read-only zero while satp.MODE is fixed to Bare.
-const sstatusMask = mstatusSie | mstatusSpie | mstatusSpp | mstatusMxr;
+const sstatusMask = mstatusSie | mstatusSpie | mstatusSpp | mstatusSum | mstatusMxr;
 const mstatusWritable =
   sstatusMask |
   mstatusMie |
@@ -33,6 +32,9 @@ const mstatusWritable =
   mstatusTvm |
   mstatusTw |
   mstatusTsr;
+
+const satpModeSv32 = 0x8000_0000;
+export const satpPpnMask = 0x003f_ffff;
 
 const pmpCfgBase = 0x3a0;
 const pmpAddrBase = 0x3b0;
@@ -69,6 +71,7 @@ export class Csrs {
   sepc = 0;
   scause = 0;
   stval = 0;
+  satp = 0;
   private readonly pmpConfig = new Uint8Array(pmpEntryCount);
   private readonly pmpAddress = new Uint32Array(pmpEntryCount);
   private cycleLow = 0;
@@ -88,6 +91,7 @@ export class Csrs {
     this.mcounteren = this.mie = this.medeleg = this.mideleg = 0;
     this.devicePending = this.softwarePending = 0;
     this.stvec = this.scounteren = this.sscratch = this.sepc = this.scause = this.stval = 0;
+    this.satp = 0;
     this.pmpConfig.fill(0);
     this.pmpAddress.fill(0);
     this.cycleLow = this.cycleHigh = this.instretLow = this.instretHigh = 0;
@@ -134,7 +138,7 @@ export class Csrs {
       case 0x144:
         return this.mip & this.mideleg;
       case 0x180:
-        return 0; // Bare is the only supported translation mode.
+        return this.satp;
       case 0x300:
         return this.mstatus;
       case 0x301:
@@ -242,7 +246,8 @@ export class Csrs {
         break;
       }
       case 0x180:
-        // Bare has no retained fields, and writes selecting Sv32 are ignored.
+        // ASIDLEN is zero. Bare retains no address-translation state.
+        this.satp = (value & satpModeSv32) !== 0 ? (value & (satpModeSv32 | satpPpnMask)) >>> 0 : 0;
         break;
       case 0x300:
         this.mstatus = value & mstatusWritable;

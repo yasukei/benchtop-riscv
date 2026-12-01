@@ -1,18 +1,25 @@
 import { BusError } from "@benchtop-riscv/core";
-import type { AccessSize, Bus } from "@benchtop-riscv/core";
+import type { AccessSize, Bus, BusAccessKind } from "@benchtop-riscv/core";
 import { Hart } from "./hart.js";
 
 /** A single byte-backed test mapping; no dependency on the devices package. */
 export class FakeBus implements Bus {
-  readonly loads: { address: number; size: AccessSize }[] = [];
-  readonly stores: { address: number; size: AccessSize; value: number }[] = [];
-  readonly bytes = new Uint8Array(512);
-  readonly view = new DataView(this.bytes.buffer);
+  readonly loads: { address: number; size: AccessSize; kind?: BusAccessKind }[] = [];
+  readonly stores: { address: number; size: AccessSize; value: number; kind?: BusAccessKind }[] =
+    [];
+  readonly bytes: Uint8Array<ArrayBuffer>;
+  readonly view: DataView<ArrayBuffer>;
 
-  constructor(readonly base = 0x1000) {}
+  constructor(
+    readonly base = 0x1000,
+    size = 512,
+  ) {
+    this.bytes = new Uint8Array(size);
+    this.view = new DataView(this.bytes.buffer);
+  }
 
-  load(address: number, size: AccessSize): number {
-    this.loads.push({ address, size });
+  load(address: number, size: AccessSize, kind?: BusAccessKind): number {
+    this.loads.push({ address, size, kind });
     this.check(address, size, "load");
     const offset = address - this.base;
     if (size === 1) return this.view.getUint8(offset);
@@ -20,8 +27,8 @@ export class FakeBus implements Bus {
     return this.view.getUint32(offset, true);
   }
 
-  store(address: number, size: AccessSize, value: number): void {
-    this.stores.push({ address, size, value });
+  store(address: number, size: AccessSize, value: number, kind?: BusAccessKind): void {
+    this.stores.push({ address, size, value, kind });
     this.check(address, size, "store");
     const offset = address - this.base;
     if (size === 1) this.view.setUint8(offset, value);
