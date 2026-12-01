@@ -1,17 +1,7 @@
 import type { MachineToUiMessage, UiToMachineMessage } from "@benchtop-riscv/core";
 import { afterEach, expect, it, vi } from "vitest";
 
-const NativeMessageChannel = MessageChannel;
-const channels: MessageChannel[] = [];
-
 afterEach(() => {
-  for (const channel of channels) {
-    channel.port1.onmessage = null;
-    channel.port2.onmessage = null;
-    channel.port1.close();
-    channel.port2.close();
-  }
-  channels.length = 0;
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -42,53 +32,64 @@ function loopImage(): ArrayBuffer {
 }
 
 it("runs and handles an incoming pause without timer callbacks", async () => {
-  // Model Worker globals while using real message tasks. Frozen timers ensure
-  // a return to setTimeout scheduling cannot silently bring back the clamp.
-  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  // Freeze the clock so periodic state reports do not depend on test duration.
+  vi.useFakeTimers({ toFake: ["setTimeout", "performance"] });
+  const deliveries: (() => void)[] = [];
+  function deliverSlice(): void {
+    const deliver = deliveries.shift();
+    if (!deliver) throw new Error("No Worker slice queued");
+    deliver();
+  }
+
   vi.stubGlobal(
     "MessageChannel",
-    class extends NativeMessageChannel {
-      constructor() {
-        super();
-        channels.push(this);
-      }
+    class {
+      readonly port1 = { onmessage: null as ((event: MessageEvent<unknown>) => void) | null };
+      readonly port2 = {
+        postMessage: (data: unknown) => {
+          deliveries.push(() => this.port1.onmessage?.(new MessageEvent("message", { data })));
+        },
+      };
     },
   );
   let handle: ((event: MessageEvent<UiToMachineMessage>) => void) | undefined;
   vi.stubGlobal("addEventListener", (type: string, listener: typeof handle) => {
     if (type === "message") handle = listener;
   });
-  const commands = new NativeMessageChannel();
-  channels.push(commands);
-  commands.port1.onmessage = (event: MessageEvent<UiToMachineMessage>) => handle!(event);
   const posted: MachineToUiMessage[] = [];
-  let pauseRequested = false;
-  const stopped = new Promise<MachineToUiMessage>((resolve) => {
-    vi.stubGlobal("postMessage", (message: MachineToUiMessage) => {
-      posted.push(message);
-      if (message.type !== "state") return;
-      if (message.status === "running" && message.instret > 0 && !pauseRequested) {
-        pauseRequested = true;
-        commands.port2.postMessage({ type: "pause" } satisfies UiToMachineMessage);
-      }
-      if (message.status === "paused") resolve(message);
-    });
+  vi.stubGlobal("postMessage", (message: MachineToUiMessage) => {
+    posted.push(message);
   });
   await import("./machine.worker.js");
-  commands.port2.postMessage({
-    type: "load",
-    name: "loop.elf",
-    image: loopImage(),
-  } satisfies UiToMachineMessage);
-  commands.port2.postMessage({ type: "run" } satisfies UiToMachineMessage);
-  const state = await stopped;
-  expect(state).toMatchObject({
+
+  const listener = handle;
+  if (!listener) throw new Error("Worker did not register a message listener");
+  const send = (data: UiToMachineMessage) => listener(new MessageEvent("message", { data }));
+
+  send({ type: "load", name: "loop.elf", image: loopImage() });
+  expect(posted.at(-1)).toMatchObject({ type: "state", status: "loaded" });
+
+  send({ type: "run" });
+  expect(posted.at(-1)).toMatchObject({ type: "state", status: "running", instret: 0 });
+  expect(deliveries).toHaveLength(1);
+  deliverSlice();
+  expect(deliveries).toHaveLength(1);
+
+  send({ type: "pause" });
+  const paused = posted.at(-1);
+  expect(paused).toMatchObject({
     type: "state",
     status: "paused",
     pc: 0x8000_0000,
+    instret: 10_000,
     stopReason: { kind: "budget" },
   });
-  if (state.type === "state") expect(state.instret).toBeGreaterThan(0);
-  expect(posted).toContainEqual(expect.objectContaining({ type: "state", status: "loaded" }));
+
+  deliverSlice();
+  expect(deliveries).toHaveLength(0);
+  posted.length = 0;
+  // Pausing again posts a fresh state while the Worker is already paused.
+  send({ type: "pause" });
+  expect(posted.at(-1)).toEqual(paused);
   expect(vi.getTimerCount()).toBe(0);
 });
