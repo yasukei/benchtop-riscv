@@ -1,9 +1,11 @@
 import type { StopReason } from "@benchtop-riscv/core";
-import { Htif, PhysicalBus, Ram } from "@benchtop-riscv/devices";
+import { Clint, Htif, PhysicalBus, Ram } from "@benchtop-riscv/devices";
 import { findSymbol } from "@benchtop-riscv/elf";
 import type { ElfFile } from "@benchtop-riscv/elf";
 import { Hart } from "@benchtop-riscv/riscv";
 
+const clintBase = 0x0200_0000;
+const attemptsPerTick = 10n;
 const ramBase = 0x8000_0000;
 const defaultRamSize = 16 * 1024 * 1024;
 const sliceSize = 10_000;
@@ -34,6 +36,7 @@ export interface TestBoard {
 class TestBoardImpl implements TestBoard {
   readonly hart: Hart;
   private readonly ram: Ram;
+  private readonly clint: Clint;
   private htif: Htif | undefined;
 
   constructor(ramSize: number) {
@@ -41,6 +44,10 @@ class TestBoardImpl implements TestBoard {
     const bus = new PhysicalBus();
     bus.map(ramBase, this.ram);
     this.hart = new Hart(bus, this.ram);
+    const interrupt = this.hart.connectInterruptSource(() => this.clint.updateTimerInterrupt());
+    this.clint = new Clint(clintBase, attemptsPerTick, interrupt);
+    bus.map(clintBase, this.clint);
+    this.hart.connectTimeSource(this.clint);
   }
 
   load(elf: ElfFile): void {
@@ -89,6 +96,7 @@ class TestBoardImpl implements TestBoard {
       this.ram.bytes.fill(0, offset + segment.fileBytes.length, offset + segment.memSize);
     }
     this.hart.reset(elf.entry);
+    this.clint.reset();
     this.htif = htif;
   }
 
@@ -121,7 +129,7 @@ class TestBoardImpl implements TestBoard {
   }
 }
 
-/** Bare-metal board with RAM at 0x80000000 and optional ELF-symbol HTIF. */
+/** Bare-metal board with RAM, a CLINT and optional ELF-symbol HTIF. */
 export function createTestBoard(options?: { ramSize?: number }): TestBoard {
   return new TestBoardImpl(options?.ramSize ?? defaultRamSize);
 }
