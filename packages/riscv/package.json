@@ -1,6 +1,6 @@
 {
   "name": "@benchtop-riscv/riscv",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "RISC-V hart: decoder, executor, CSRs, traps, privilege modes, MMU, disassembler.",
   "type": "module",

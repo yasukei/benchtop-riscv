@@ -1,6 +1,6 @@
 {
   "name": "@benchtop-riscv/core",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Shared contracts: bus and device interfaces, interrupt lines, stop reasons, UI-machine protocol.",
   "type": "module",

@@ -8,6 +8,12 @@ Until 1.0.0, any release may break compatibility.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-01
+
+Milestone 2 adds single-hart RV32IMA with machine, supervisor and user modes. The test
+board supports trap delegation, interrupts and a CLINT driven by instruction attempts.
+The browser and Node CLI run bare-metal RV32IMA ELFs.
+
 ### Added
 
 - S-mode with trap delegation, supervisor CSRs, `sret` and `sfence.vma` in Bare mode. Five pinned `rv32si-p` conformance tests are enabled, and `rv32mi-p-illegal` exercises its S-mode checks.
@@ -44,5 +50,6 @@ riscv-tests pass. The web app is published at <https://yasukei.github.io/benchto
 - Physical address bus and little-endian RAM with a direct-access window for the hart.
 - Web app shell that starts the machine Worker and shows its connection status.
 
-[Unreleased]: https://github.com/yasukei/benchtop-riscv/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/yasukei/benchtop-riscv/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/yasukei/benchtop-riscv/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/yasukei/benchtop-riscv/releases/tag/v0.1.0
