@@ -37,6 +37,17 @@ const objdumpTable = [
   ["rv32um-p-divu", 0x80000198, 0x02c5d733, "divu\ta4,a1,a2"],
   ["rv32um-p-rem", 0x80000198, 0x02c5e733, "rem\ta4,a1,a2"],
   ["rv32um-p-remu", 0x80000198, 0x02c5f733, "remu\ta4,a1,a2"],
+  ["rv32ua-p-amoadd_w", 0x800001a4, 0x06b6a72f, "amoadd.w.aqrl\ta4,a1,(a3)"],
+  ["rv32ua-p-amoand_w", 0x800001c8, 0x60b6a72f, "amoand.w\ta4,a1,(a3)"],
+  ["rv32ua-p-amomax_w", 0x80000200, 0xa4b6a72f, "amomax.w.aq\ta4,a1,(a3)"],
+  ["rv32ua-p-amomaxu_w", 0x800001cc, 0xe0b6a72f, "amomaxu.w\ta4,a1,(a3)"],
+  ["rv32ua-p-amomin_w", 0x800001cc, 0x80b6a72f, "amomin.w\ta4,a1,(a3)"],
+  ["rv32ua-p-amominu_w", 0x800001cc, 0xc0b6a72f, "amominu.w\ta4,a1,(a3)"],
+  ["rv32ua-p-amoor_w", 0x800001c8, 0x40b6a72f, "amoor.w\ta4,a1,(a3)"],
+  ["rv32ua-p-amoswap_w", 0x800001c8, 0x08b6a72f, "amoswap.w\ta4,a1,(a3)"],
+  ["rv32ua-p-amoxor_w", 0x800001d0, 0x20b6a72f, "amoxor.w\ta4,a1,(a3)"],
+  ["rv32ua-p-lrsc", 0x800001f0, 0x1005272f, "lr.w\ta4,(a0)"],
+  ["rv32ua-p-lrsc", 0x800001f8, 0x18e5272f, "sc.w\ta4,a4,(a0)"],
 ] as const;
 
 describe("GNU objdump disassembly", () => {

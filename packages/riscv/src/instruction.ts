@@ -1,3 +1,7 @@
+import type { AtomicOp } from "./atomic.js";
+
+type AtomicOperands = { rd: number; rs1: number; aq: boolean; rl: boolean };
+
 /** Distribute operand shapes over mnemonics, preserving exhaustive narrowing by op. */
 type Forms<Op extends string, Operands = object> = {
   [Name in Op]: { op: Name } & Operands;
@@ -24,6 +28,8 @@ export type Instruction =
       "mul" | "mulh" | "mulhsu" | "mulhu" | "div" | "divu" | "rem" | "remu",
       { rd: number; rs1: number; rs2: number }
     >
+  | Forms<"lr.w", AtomicOperands>
+  | Forms<Exclude<AtomicOp, "lr.w">, AtomicOperands & { rs2: number }>
   | Forms<"fence", { pred: number; succ: number }>
   | Forms<"fence.i" | "ecall" | "ebreak" | "mret" | "wfi">
   | Forms<"csrrw" | "csrrs" | "csrrc", { rd: number; rs1: number; csr: number }>

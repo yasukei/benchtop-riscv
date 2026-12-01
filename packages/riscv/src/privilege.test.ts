@@ -29,7 +29,7 @@ function fixture() {
 
 describe("machine CSRs", () => {
   it.each([
-    ["misa", 0x301, 0x40001100],
+    ["misa", 0x301, 0x40001101],
     ["mie", 0x304, 0x888],
     ["mtvec", 0x305, 0xfffffffd],
     ["mcounteren", 0x306, 0x7],
@@ -40,11 +40,11 @@ describe("machine CSRs", () => {
     ["mstatus", 0x300, 0x1888],
   ] as const)("implements %s WARL/read-write behavior", (_name, address, expected) => {
     const { read, write } = fixture();
-    expect(read(address!)).toBe(address === 0x301 ? 0x40001100 : 0);
+    expect(read(address!)).toBe(address === 0x301 ? 0x40001101 : 0);
     write(address!, -1);
     expect(read(address!)).toBe(expected);
     write(address!, 0);
-    expect(read(address!)).toBe(address === 0x301 ? 0x40001100 : 0);
+    expect(read(address!)).toBe(address === 0x301 ? 0x40001101 : 0);
   });
 
   it.each([0, 1, 2, 3])("normalizes MPP=%i to an implemented mode", (mpp) => {
@@ -249,7 +249,7 @@ describe("trap entry and privilege return", () => {
     expect([...hart.x]).toEqual(Array<number>(32).fill(0));
     for (const address of [0x300, 0x304, 0x305, 0x340, 0x341, 0x342, 0x343])
       expect(read(address)).toBe(0);
-    expect(read(0x301)).toBe(0x40001100);
+    expect(read(0x301)).toBe(0x40001101);
     execute(0x00000073);
     expect(read(0x342)).toBe(11);
   });
