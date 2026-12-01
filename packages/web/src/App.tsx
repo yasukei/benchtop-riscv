@@ -52,7 +52,7 @@ export function App({ client }: { client: MachineClient }) {
       </section>
       <section aria-labelledby="instruction-heading" className="panel">
         <h2 id="instruction-heading">Current instruction</h2>
-        <code aria-label="Current instruction">{view.instruction}</code>
+        <code>{view.instruction}</code>
       </section>
       <section aria-labelledby="register-heading" className="panel">
         <h2 id="register-heading">Registers</h2>
@@ -73,10 +73,13 @@ export function App({ client }: { client: MachineClient }) {
                 <td>
                   <output aria-label={row.name}>{row.value}</output>
                   {row.changed && (
-                    <span className="change-marker" aria-label="Changed">
-                      {" "}
-                      ●
-                    </span>
+                    <>
+                      <span className="change-marker" aria-hidden="true">
+                        {" "}
+                        ●
+                      </span>
+                      <span className="visually-hidden">changed</span>
+                    </>
                   )}
                 </td>
               </tr>
