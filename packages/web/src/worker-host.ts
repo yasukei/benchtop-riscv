@@ -46,8 +46,25 @@ export function createWorkerHost(
     lastStateAt = scheduler.now();
   }
 
+  function recordFault(error: unknown): void {
+    const message =
+      error instanceof Error
+        ? error.message
+        : typeof error === "string"
+          ? error
+          : "Unexpected machine error";
+    generation++;
+    status = "fault";
+    stopReason = { kind: "fatal", message };
+  }
+
   function execute(count: number): void {
-    stopReason = board!.run(count);
+    try {
+      stopReason = board!.run(count);
+    } catch (error) {
+      recordFault(error);
+      return;
+    }
     switch (stopReason.kind) {
       case "halt":
         status = "halted";
@@ -66,8 +83,7 @@ export function createWorkerHost(
   function scheduleSlice(): void {
     const token = generation;
     scheduler.schedule(() => {
-      // A pause, reset or successful load invalidates already queued work, even
-      // if another run command has started execution again in the meantime.
+      // Ignore invalidated slices even if another run command has started execution.
       if (token !== generation || status !== "running") return;
       execute(sliceBudget);
       if (status !== "running" || scheduler.now() - lastStateAt >= stateIntervalMs) postState();
@@ -91,14 +107,16 @@ export function createWorkerHost(
             board = target;
             lastElf = elf;
           } catch (error) {
-            if (!(error instanceof ElfError || error instanceof LoadError)) throw error;
-            post({
-              type: "loadError",
-              code: error.code,
-              message: `${message.name}: ${error.message}`,
-            });
-            postState();
-            return;
+            if (error instanceof ElfError || error instanceof LoadError) {
+              post({
+                type: "loadError",
+                code: error.code,
+                message: `${message.name}: ${error.message}`,
+              });
+            } else {
+              recordFault(error);
+            }
+            break;
           }
           generation++;
           status = "loaded";

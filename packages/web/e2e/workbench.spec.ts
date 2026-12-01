@@ -65,6 +65,7 @@ test("reports a non-ELF load and recovers with a valid file", async ({ page }) =
   await expect(page.getByRole("alert")).toContainText("loadError");
   await expect(page.getByRole("alert")).toContainText("not-an-elf.txt");
   await expect(page.getByRole("button", { name: "Step", exact: true })).toBeDisabled();
+  await expect(input).toBeEnabled();
   await input.setInputFiles(fixture);
   await expect(page.getByLabel("Execution status")).toHaveText("loaded");
   await expect(page.getByRole("alert")).toHaveCount(0);
@@ -73,6 +74,43 @@ test("reports a non-ELF load and recovers with a valid file", async ({ page }) =
   await expect(page.getByLabel("Loaded file", { exact: true })).toHaveText("rv32ui-p-add");
   await page.getByRole("button", { name: "Step", exact: true }).click();
   await expect(page.getByLabel("instret", { exact: true })).toHaveText("1");
+});
+
+test("shows a Worker load fault and keeps the previous program name", async ({ page }) => {
+  await page.route("**/assets/machine.worker-*.js", async (route) => {
+    const response = await route.fetch();
+    // Detach the replacement buffer before the Worker host tries to open it.
+    const faultInjection = `
+      addEventListener("message", ({ data }) => {
+        if (data.type === "load" && data.name === "fault.elf") {
+          structuredClone(data.image, { transfer: [data.image] });
+        }
+      });
+    `;
+    await route.fulfill({ response, body: faultInjection + (await response.text()) });
+  });
+
+  await page.goto("./");
+  const input = page.getByLabel("ELF file", { exact: true });
+  const status = page.getByLabel("Execution status");
+  const fileName = page.getByLabel("Loaded file", { exact: true });
+  await expect(input).toBeEnabled();
+  await input.setInputFiles(fixture);
+  await expect(status).toHaveText("loaded");
+
+  await input.setInputFiles({
+    name: "fault.elf",
+    mimeType: "application/octet-stream",
+    buffer: await readFile(fixture),
+  });
+  await expect(status).toHaveText(/^fault · .+ArrayBuffer/);
+  await expect(page.getByLabel("Machine status")).toContainText("Ready");
+  await expect(fileName).toHaveText("rv32ui-p-add");
+  await expect(input).toBeEnabled();
+
+  await page.getByRole("button", { name: "Reset", exact: true }).click();
+  await expect(status).toHaveText("loaded");
+  await expect(fileName).toHaveText("rv32ui-p-add");
 });
 
 test("pauses a running program and resets it", async ({ page }) => {
