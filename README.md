@@ -9,6 +9,12 @@ Try the latest release at <https://yasukei.github.io/benchtop-riscv/>: load a ba
 RV32I ELF, then run or step it and watch the registers. See the [changelog](CHANGELOG.md)
 for what each release contains.
 
+## RV32 Linux guest
+
+The [Linux guest fixture README](tests/fixtures/linux-rv32/README.md) links to the
+corresponding source for the pinned OpenSBI, Linux and BusyBox images and explains how to
+rebuild them. The guest components carry their own licenses.
+
 ## Development
 
 Requirements: Node.js 26 or later (the CI major is pinned in `.node-version`) and pnpm (the
