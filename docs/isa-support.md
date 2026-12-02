@@ -4,8 +4,59 @@ The single hart executes RV32IMA, Zicsr and `fence.i` (Zifencei) with
 M-, S- and U-mode support. Reset starts in M-mode, and eligible exceptions and
 interrupts can be delegated to S-mode. The hart supports Bare and Sv32 address
 translation. PMP CSRs store configuration, and memory accesses ignore it.
-Zicntr provides cycle and instruction-retirement counters and exposes the test
+Zicntr provides cycle and instruction-retirement counters and exposes each
 board's CLINT clock.
+
+## RV32 virt board
+
+`createVirtBoard` models a single hart with the QEMU virt addresses used by the
+boot firmware and kernel. The device tree is generated from the configured RAM
+and the actual device map.
+
+| Region                        | Physical base | Size                             |
+| ----------------------------- | ------------- | -------------------------------- |
+| CLINT for hart 0              | `0x0200_0000` | 64 KiB                           |
+| PLIC, hart 0 M and S contexts | `0x0c00_0000` | `0x20_2000` bytes                |
+| ns16550a UART, PLIC source 10 | `0x1000_0000` | 8 bytes                          |
+| RAM                           | `0x8000_0000` | 128 MiB by default, configurable |
+
+The loader takes an OpenSBI `fw_dynamic` ELF or raw binary and its required
+runtime footprint in bytes, measured from RAM base. OpenSBI can allocate scratch
+space, stacks and heap past its last ELF segment. The first 4 MiB of RAM belong
+to the firmware. Its file and runtime footprint must fit there. The ELF loader
+uses physical addresses, zero-fills BSS, and ignores empty loadable segments
+because they occupy no memory. It maps the virtual entry through its executable
+segment. For position-independent `ET_DYN` firmware, the board places the
+lowest loadable segment at RAM base. OpenSBI applies its own relocations.
+Fixed-address `ET_EXEC` and raw firmware load from RAM base.
+
+The little-endian RISC-V Linux `Image` starts at `0x8040_0000`, aligned to
+4 MiB. The loader uses `image_size` from the version 0.2 or later 0.x header,
+which includes BSS and early page tables. Above the kernel's runtime end, the
+board places the optional initramfs at a 4 KiB boundary. It then places the
+DTB and the 24-byte `fw_dynamic_info` at 8-byte boundaries. The DTB reservation
+covers its initial `totalsize` plus `dtbGrowthMargin` (16 KiB by default). The
+reservation fits within one 4 MiB window so RV32 Linux can read it with its early
+page tables. OpenSBI modifies the DTB in place, and several fixups can each
+extend the blob.
+The default leaves room for their cumulative growth across OpenSBI versions.
+Issue #80 verifies the margin with the pinned firmware.
+
+Loading validates the full layout and prepares all data before replacing guest
+RAM. A successful load or board `reset()` restores the original boot data,
+zeros the rest of RAM and starts the hart in M-mode at the firmware entry.
+Register `a0` is zero for hart 0, `a1` points to the DTB, and `a2` points to
+`fw_dynamic_info`. Its six little-endian RV32 words are magic `0x4942_534f`,
+version 2, next address `0x8040_0000`, next mode 1 (S-mode), options 0 and
+boot hart 0. The DTB carries `bootargs` and, when present, the initramfs bounds.
+
+The hart resets before the CLINT reanchors its clock and the UART and PLIC clear
+their interrupt state. The test board's ELF reload also resets the hart before
+the CLINT. The virt CLINT advances one tick per 10 instruction attempts. A
+nominal 100,000,000 attempts per guest second gives the DTB a 10 MHz timebase.
+Host input goes through `pushInput`. The `onTransmit` callback runs during the
+guest's UART write. It can queue more input. Calls to `load`, `reset`, or `run`
+must wait until the guest returns to its caller.
 
 ## Conformance
 

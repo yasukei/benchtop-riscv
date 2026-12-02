@@ -14,6 +14,7 @@ Until 1.0.0, any release may break compatibility.
 - Single-hart SiFive-layout PLIC device with level-triggered inputs and machine and supervisor interrupt contexts.
 - Byte-wide ns16550a UART with host console input and output and level-triggered interrupts.
 - RV32 virt device tree generation from the board's memory map, clock ratio, and interrupt wiring.
+- RV32 virt board with QEMU device addresses, OpenSBI boot image loading, and a host UART API.
 
 ## [0.2.0] - 2026-12-01
 

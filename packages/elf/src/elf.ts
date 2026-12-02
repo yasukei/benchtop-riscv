@@ -45,6 +45,12 @@ export interface ElfFile {
   readonly symbols: readonly ElfSymbol[];
 }
 
+interface DynamicElfOptions {
+  readonly allowDynamic: true;
+}
+
+type TypedElfFile = ElfFile & { readonly type: "ET_EXEC" | "ET_DYN" };
+
 interface Section {
   type: number;
   offset: number;
@@ -53,8 +59,11 @@ interface Section {
   entrySize: number;
 }
 
+/** Also accept ET_DYN and return the file type. The caller handles placement and relocation. */
+export function parseElf(bytes: Uint8Array, options: DynamicElfOptions): TypedElfFile;
 /** Parse an ELF32 little-endian RISC-V executable without copying segment data. */
-export function parseElf(bytes: Uint8Array): ElfFile {
+export function parseElf(bytes: Uint8Array): ElfFile;
+export function parseElf(bytes: Uint8Array, options?: DynamicElfOptions): ElfFile | TypedElfFile {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const u16 = (offset: number) => view.getUint16(offset, true);
   const u32 = (offset: number) => view.getUint32(offset, true);
@@ -70,7 +79,14 @@ export function parseElf(bytes: Uint8Array): ElfFile {
   if (bytes[4] !== 1) throw new ElfError("not-elf32", "Expected ELFCLASS32");
   if (bytes[5] !== 1) throw new ElfError("not-little-endian", "Expected ELFDATA2LSB");
   if (u16(18) !== 243) throw new ElfError("not-riscv", "Expected EM_RISCV (243)");
-  if (u16(16) !== 2) throw new ElfError("not-executable", "Expected ET_EXEC");
+  const type = u16(16);
+  const isDynamic = type === 3;
+  if (type !== 2 && !(options?.allowDynamic && isDynamic)) {
+    throw new ElfError(
+      "not-executable",
+      options?.allowDynamic ? "Expected ET_EXEC or ET_DYN" : "Expected ET_EXEC",
+    );
+  }
   if (bytes[6] !== 1 || u32(20) !== 1 || u16(40) < 52) {
     throw new ElfError("invalid-header", "Invalid ELF version or header size");
   }
@@ -172,7 +188,8 @@ export function parseElf(bytes: Uint8Array): ElfFile {
     }
   }
 
-  return { entry: u32(24), flags: u32(36), segments, symbols };
+  const file = { entry: u32(24), flags: u32(36), segments, symbols };
+  return options?.allowDynamic ? { ...file, type: isDynamic ? "ET_DYN" : "ET_EXEC" } : file;
 }
 
 export function findSymbol(file: ElfFile, name: string): ElfSymbol | undefined {

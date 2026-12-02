@@ -95,6 +95,7 @@ class TestBoardImpl implements TestBoard {
       this.ram.bytes.set(segment.fileBytes, offset);
       this.ram.bytes.fill(0, offset + segment.fileBytes.length, offset + segment.memSize);
     }
+    // Reset the hart's attempt clock before the CLINT establishes its new time anchor.
     this.hart.reset(elf.entry);
     this.clint.reset();
     this.htif = htif;
