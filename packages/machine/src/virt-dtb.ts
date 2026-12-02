@@ -30,10 +30,18 @@ export function createVirtDtb(board: VirtDtbDescription): Uint8Array {
   const plicIntc = 2;
   const uartNode = `serial@${board.uart.base.toString(16)}`;
 
-  // DT timebase-frequency is in whole ticks per guest second, rounded down.
   if (board.attemptsPerTick <= 0n) throw new RangeError("Attempts per tick must be positive");
   const timebaseFrequency = board.virtualAttemptsPerSecond / board.attemptsPerTick;
-  if (timebaseFrequency <= 0n) throw new RangeError("Timebase frequency must be positive");
+  if (timebaseFrequency <= 0n || board.virtualAttemptsPerSecond % board.attemptsPerTick !== 0n) {
+    throw new RangeError("The timebase must be a positive whole number of ticks per guest second");
+  }
+  if (
+    !Number.isInteger(board.uart.interruptSource) ||
+    board.uart.interruptSource < 1 ||
+    board.uart.interruptSource > board.plic.sourceCount
+  ) {
+    throw new RangeError("UART interrupt source must be a nonzero PLIC source");
+  }
 
   const root = new FdtNode()
     .cells("#address-cells", 1)

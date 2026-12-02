@@ -169,6 +169,21 @@ describe("parseElf", () => {
     expectError(bytes, code);
   });
 
+  it("accepts ET_DYN only with the opt-in and reports the selected ELF type", () => {
+    const { bytes, u16 } = makeElf();
+    expect(parseElf(bytes)).not.toHaveProperty("type");
+    expect(parseElf(bytes, { allowDynamic: true }).type).toBe("ET_EXEC");
+
+    u16(16, 3); // ET_DYN
+    expectError(bytes, "not-executable");
+    const dynamic = parseElf(bytes, { allowDynamic: true });
+    expect(dynamic.type).toBe("ET_DYN");
+    expect(dynamic.segments).toHaveLength(2);
+
+    u16(16, 1); // ET_REL
+    expect(() => parseElf(bytes, { allowDynamic: true })).toThrow("Expected ET_EXEC or ET_DYN");
+  });
+
   it("rejects every truncated prefix of the ELF header", () => {
     const { bytes } = makeElf();
     for (let size = 0; size < 52; size++) expectError(bytes.subarray(0, size), "truncated");
