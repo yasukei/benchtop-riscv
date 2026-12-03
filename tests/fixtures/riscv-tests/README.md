@@ -20,6 +20,8 @@ CI uses the committed files and does not rebuild them.
 ```text
 binutils-riscv64-unknown-elf 2.40-2+4+b1
 gcc-riscv64-unknown-elf 12.2.0-14+deb12u1+11+b2
+make 4.3-4.1
+picolibc-riscv64-unknown-elf 1.8-1
 riscv64-unknown-elf-gcc (12.2.0-14+deb12u1+11+b2) 12.2.0
 GNU objdump (2.40-2+4+b1) 2.40
 ```
@@ -30,7 +32,7 @@ From the repository root, with Bash, Git and Docker, network access to the Debia
 snapshot and GitHub, and no host RISC-V toolchain:
 
 ```sh
-./scripts/build-riscv-tests.sh rv32ui-p rv32um-p rv32ua-p rv32mi-p rv32si-p
+./scripts/build-riscv-tests.sh rv32ui-p rv32ui-v rv32um-p rv32ua-p rv32mi-p rv32si-p
 ```
 
 Omit arguments for `rv32ui-p`. Use `CONTAINER_RUNTIME=podman` for Podman.
@@ -44,7 +46,7 @@ Every invocation starts from the pinned base image and a fresh source checkout.
 It replaces this directory only after the container build succeeds. Pass every
 suite you want to retain.
 
-The exact upstream make invocation is (TARGETS are the requested lists with `.dump`
+The upstream make invocation for the physical suites is (TARGETS are the requested lists with `.dump`
 appended, expanded from the copied upstream `*.Makefrag` files):
 
 ```sh
@@ -58,8 +60,15 @@ Linker build IDs are disabled. `-save-temps=obj` gives intermediate objects stab
 names, preventing random GCC temporary filenames in the ELF symbol table while
 retaining symbols. ELF and dump content has no host paths or timestamps.
 
-The pinned `rv32ui-p` list **includes `ma_data`**, which performs misaligned
-accesses. Execution support and the conformance runner are separate work.
+For `rv32ui-v`, the build appends
+`-isystem /usr/lib/picolibc/riscv64-unknown-elf/include` to `RISCV_GCC_OPTS`.
+The pinned `picolibc-riscv64-unknown-elf=1.8-1` package supplies the target C
+headers used by the upstream `env/v` sources. The tests use the runtime
+provided by `env/v`.
+
+The conformance runner executes the committed suites via `pnpm test`.
+Both `rv32ui` variants include `ma_data`, which performs misaligned accesses.
+The virtual suite runs the user tests in U-mode with Sv32 demand paging.
 
 ## Tests
 
@@ -140,6 +149,48 @@ The copied Makefrags preserve the upstream suite membership for offline checks.
 - `rv32ui-p-sw`
 - `rv32ui-p-xor`
 - `rv32ui-p-xori`
+- `rv32ui-v-add`
+- `rv32ui-v-addi`
+- `rv32ui-v-and`
+- `rv32ui-v-andi`
+- `rv32ui-v-auipc`
+- `rv32ui-v-beq`
+- `rv32ui-v-bge`
+- `rv32ui-v-bgeu`
+- `rv32ui-v-blt`
+- `rv32ui-v-bltu`
+- `rv32ui-v-bne`
+- `rv32ui-v-fence_i`
+- `rv32ui-v-jal`
+- `rv32ui-v-jalr`
+- `rv32ui-v-lb`
+- `rv32ui-v-lbu`
+- `rv32ui-v-ld_st`
+- `rv32ui-v-lh`
+- `rv32ui-v-lhu`
+- `rv32ui-v-lui`
+- `rv32ui-v-lw`
+- `rv32ui-v-ma_data`
+- `rv32ui-v-or`
+- `rv32ui-v-ori`
+- `rv32ui-v-sb`
+- `rv32ui-v-sh`
+- `rv32ui-v-simple`
+- `rv32ui-v-sll`
+- `rv32ui-v-slli`
+- `rv32ui-v-slt`
+- `rv32ui-v-slti`
+- `rv32ui-v-sltiu`
+- `rv32ui-v-sltu`
+- `rv32ui-v-sra`
+- `rv32ui-v-srai`
+- `rv32ui-v-srl`
+- `rv32ui-v-srli`
+- `rv32ui-v-st_ld`
+- `rv32ui-v-sub`
+- `rv32ui-v-sw`
+- `rv32ui-v-xor`
+- `rv32ui-v-xori`
 - `rv32um-p-div`
 - `rv32um-p-divu`
 - `rv32um-p-mul`

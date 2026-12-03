@@ -13,7 +13,7 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 output="$root/tests/fixtures/riscv-tests"
 
 if [[ ${1:-} == --help ]]; then
-  echo "Usage: $0 [rv32ui-p rv32um-p rv32ua-p rv32mi-p rv32si-p ...]"
+  echo "Usage: $0 [rv32ui-p rv32ui-v rv32um-p rv32ua-p rv32mi-p rv32si-p ...]"
   echo "Default: rv32ui-p. Replaces the output directory with exactly the requested suites."
   echo "Set CONTAINER_RUNTIME=docker or CONTAINER_RUNTIME=podman (default: docker)."
   exit 0
@@ -21,7 +21,7 @@ fi
 if (( $# == 0 )); then set -- rv32ui-p; fi
 for suite in "$@"; do
   case "$suite" in
-    rv32ui-p|rv32um-p|rv32ua-p|rv32mi-p|rv32si-p) ;;
+    rv32ui-p|rv32ui-v|rv32um-p|rv32ua-p|rv32mi-p|rv32si-p) ;;
     *) echo "Unsupported suite: $suite (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -75,8 +75,11 @@ printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-sec
   "$SNAPSHOT" >> /etc/apt/sources.list
 # Keep APT and the build recipes from reading the script on stdin.
 apt-get -o APT::Update::Error-Mode=any update </dev/null
-apt-get install -y --no-install-recommends make \
-  gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf </dev/null
+toolchain_packages=(gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf make)
+if [[ " $* " == *" rv32ui-v "* ]]; then
+  toolchain_packages+=(picolibc-riscv64-unknown-elf=1.8-1)
+fi
+apt-get install -y --no-install-recommends "${toolchain_packages[@]}" </dev/null
 
 # Upstream make writes next to its sources. Build a private writable copy while
 # the host checkout stays mounted read-only (no host .git data is needed).
@@ -89,16 +92,18 @@ riscv64-unknown-elf-gcc -march=rv32g_zicsr_zifencei -mabi=ilp32 \
 mkdir /fixtures
 cp /upstream/LICENSE /fixtures/LICENSE
 dpkg-query -W -f='${Package} ${Version}\n' \
-  gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf > /fixtures/toolchain.txt
+  "${toolchain_packages[@]%%=*}" > /fixtures/toolchain.txt
 riscv64-unknown-elf-gcc --version | head -n 1 >> /fixtures/toolchain.txt
 riscv64-unknown-elf-objdump --version | head -n 1 >> /fixtures/toolchain.txt
 cd /src/isa
+gcc_options='-static -mcmodel=medany -fvisibility=hidden -nostdlib -nostartfiles'
+gcc_options+=' -march=rv32g_zicsr_zifencei -mabi=ilp32 -save-temps=obj -Wl,--build-id=none'
 for suite in "$@"; do
-  family=${suite%-p}
+  family=${suite%-*}
   cp "$family/Makefrag" "/fixtures/$family.Makefrag"
-  # Ask make to expand the upstream p list; do not maintain a parallel test list.
-  make --no-print-directory -f - SUITE="$suite" <<'MAKE' > /tmp/tests
-include $(subst -p,,$(SUITE))/Makefrag
+  # Expand the upstream list using the selected family and execution environment.
+  make --no-print-directory -f - FAMILY="$family" SUITE="$suite" <<'MAKE' > /tmp/tests
+include $(FAMILY)/Makefrag
 .PHONY: list
 list:
 	@echo $(sort $($(subst -,_,$(SUITE))_tests))
@@ -106,9 +111,13 @@ MAKE
   read -r -a tests < /tmp/tests
   (( ${#tests[@]} > 0 ))
   dumps=("${tests[@]/%/.dump}")
+  suite_gcc_options=$gcc_options
+  if [[ $suite == rv32ui-v ]]; then
+    suite_gcc_options+=' -isystem /usr/lib/picolibc/riscv64-unknown-elf/include'
+  fi
   # Stable intermediate object names also stabilize STT_FILE symbol table entries.
   make --no-print-directory XLEN=32 RISCV_PREFIX=riscv64-unknown-elf- \
-    'RISCV_GCC_OPTS=-static -mcmodel=medany -fvisibility=hidden -nostdlib -nostartfiles -march=rv32g_zicsr_zifencei -mabi=ilp32 -save-temps=obj -Wl,--build-id=none' \
+    "RISCV_GCC_OPTS=$suite_gcc_options" \
     "${dumps[@]}" </dev/null
   cp "${tests[@]}" "${dumps[@]}" /fixtures/
 done
@@ -160,7 +169,7 @@ Every invocation starts from the pinned base image and a fresh source checkout.
 It replaces this directory only after the container build succeeds. Pass every
 suite you want to retain.
 
-The exact upstream make invocation is (TARGETS are the requested lists with \`.dump\`
+The upstream make invocation for the physical suites is (TARGETS are the requested lists with \`.dump\`
 appended, expanded from the copied upstream \`*.Makefrag\` files):
 
 \`\`\`sh
@@ -174,8 +183,15 @@ Linker build IDs are disabled. \`-save-temps=obj\` gives intermediate objects st
 names, preventing random GCC temporary filenames in the ELF symbol table while
 retaining symbols. ELF and dump content has no host paths or timestamps.
 
-The pinned \`rv32ui-p\` list **includes \`ma_data\`**, which performs misaligned
-accesses. Execution support and the conformance runner are separate work.
+For \`rv32ui-v\`, the build appends
+\`-isystem /usr/lib/picolibc/riscv64-unknown-elf/include\` to \`RISCV_GCC_OPTS\`.
+The pinned \`picolibc-riscv64-unknown-elf=1.8-1\` package supplies the target C
+headers used by the upstream \`env/v\` sources. The tests use the runtime
+provided by \`env/v\`.
+
+The conformance runner executes the committed suites via \`pnpm test\`.
+Both \`rv32ui\` variants include \`ma_data\`, which performs misaligned accesses.
+The virtual suite runs the user tests in U-mode with Sv32 demand paging.
 
 ## Tests
 
@@ -183,9 +199,11 @@ Each name below has both an ELF file and a corresponding \`.dump\` disassembly.
 The copied Makefrags preserve the upstream suite membership for offline checks.
 
 README
-for binary in "$artifacts"/rv32*-p-*; do
-  [[ $binary == *.dump ]] || printf -- '- `%s`\n' "${binary##*/}" >> "$artifacts/README.md"
-done
+for binary in "$artifacts"/rv32*-[pv]-*; do
+  [[ $binary == *.dump ]] || printf '%s\n' "${binary##*/}"
+done | LC_ALL=C sort | while IFS= read -r binary; do
+  printf -- '- `%s`\n' "$binary"
+done >> "$artifacts/README.md"
 mkdir -p -- "$output"
 # Only generated files live here. A failed container build leaves existing fixtures intact.
 rm -rf -- "$output"

@@ -24,16 +24,19 @@ describe("riscv-tests fixture builder", () => {
 });
 
 describe("committed riscv-tests fixtures", () => {
-  it.each(["rv32ui", "rv32um", "rv32ua", "rv32mi", "rv32si"])(
-    "contains exactly the upstream %s p list, with a dump and README entry for each",
-    (family) => {
+  it.each(["rv32ui-p", "rv32ui-v", "rv32um-p", "rv32ua-p", "rv32mi-p", "rv32si-p"])(
+    "contains exactly the upstream %s list, with a dump and README entry for each",
+    (suite) => {
+      const [family, environment] = suite.split("-");
       // The verbatim upstream Makefrag is the membership record, independent of the builder.
       const lines = read(`${family}.Makefrag`)
         .replaceAll(/\\\r?\n/g, " ")
         .split(/\r?\n/);
-      const prefix = `${family}-p-`;
+      const prefix = `${suite}-`;
       const scalarTests = `${family}_sc_tests`;
-      expect(lines).toContain(`${family}_p_tests = $(addprefix ${prefix}, $(${scalarTests}))`);
+      expect(lines).toContain(
+        `${family}_${environment}_tests = $(addprefix ${prefix}, $(${scalarTests}))`,
+      );
       const assignment = `${scalarTests} = `;
       const list = lines.find((line) => line.startsWith(assignment))?.slice(assignment.length);
       expect(list?.trim()).toBeTruthy();
@@ -41,7 +44,7 @@ describe("committed riscv-tests fixtures", () => {
         .trim()
         .split(/\s+/)
         .map((test) => `${prefix}${test}`);
-      if (family === "rv32ui") expect(expected).toContain("rv32ui-p-ma_data");
+      if (family === "rv32ui") expect(expected).toContain(`${prefix}ma_data`);
       expect(files.filter((name) => name.startsWith(prefix)).sort()).toEqual(
         [...expected, ...expected.map((name) => `${name}.dump`)].sort(),
       );
@@ -52,7 +55,7 @@ describe("committed riscv-tests fixtures", () => {
   );
 
   it("contains executable little-endian ELF32 RISC-V binaries and disassemblies", () => {
-    const binaries = files.filter((name) => /^rv32\w+-p-[^.]+$/.test(name));
+    const binaries = files.filter((name) => /^rv32\w+-[pv]-[^.]+$/.test(name));
     expect(binaries.length).toBeGreaterThan(0);
     for (const name of binaries) {
       const elf = readFileSync(resolve(fixtures, name));
