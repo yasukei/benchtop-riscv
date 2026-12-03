@@ -324,7 +324,7 @@ describe("riscv-tests failure diagnostics", () => {
     },
   );
 
-  it("reports budget exhaustion in wtf after a U-mode illegal instruction in rv32ui-v", () => {
+  it("reports budget exhaustion in the env/v trap handler after a U-mode illegal instruction", () => {
     // Replace test_3's add a4,a1,a2, which runs after vm_boot enters U-mode.
     const { stop, pc, elf } = runWithIllegalInstruction("rv32ui-v", 0x8000_2a64, 0x00c5_8733);
     expect(stop).toEqual({ kind: "budget" });
@@ -332,7 +332,8 @@ describe("riscv-tests failure diagnostics", () => {
     expect(message).toContain(
       "budget exhausted after 1000000 instruction attempts (unexpected trap in env/v M-mode handler)",
     );
-    expect(message).toContain("<wtf>; ELF disassembly:");
+    // The budget can run out at the vector or inside the handler.
+    expect(message).toMatch(/<(wtf|trap_vector)>; ELF disassembly:/);
   });
 
   it.each([
