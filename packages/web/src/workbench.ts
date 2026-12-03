@@ -1,18 +1,25 @@
 import type { MachineState, MachineStatus, UiToMachineMessage } from "@benchtop-riscv/core";
 import { disassemble } from "@benchtop-riscv/riscv";
 import { nextConnection, type Connection } from "./connection.js";
+import { GuestConsole } from "./guest-console.js";
+import { fetchLinuxImages } from "./linux-images.js";
 import type { ClientEvent, MachineClient } from "./machine-client.js";
 
 export type Command = "run" | "pause" | "step" | "reset";
 
-export function controlsFor(status: MachineStatus, available: boolean, busy: boolean) {
+export function controlsFor(
+  status: MachineStatus,
+  available: boolean,
+  busy: boolean,
+  hasProgram: boolean,
+) {
   const enabled = available && !busy;
   return {
     load: enabled && status !== "running",
     run: enabled && (status === "loaded" || status === "paused"),
     pause: enabled && status === "running",
     step: enabled && (status === "loaded" || status === "paused"),
-    reset: enabled && status !== "empty",
+    reset: enabled && hasProgram,
   };
 }
 
@@ -96,10 +103,24 @@ export class Workbench {
   private connection: Connection = { state: "connecting" };
   private state: MachineState | undefined;
   private previous: MachineState | undefined;
-  private pending: "reading" | "load" | "rejectedLoad" | "command" | undefined;
+  private pending:
+    | "reading"
+    | "load"
+    | "rejectedLoad"
+    | "download"
+    | "boot"
+    | "startLinux"
+    | "reboot"
+    | "command"
+    | undefined;
   private pendingName = "";
-  private fileName = "";
+  private program: { kind: "elf"; name: string } | { kind: "linux" } | undefined;
   private loadError = "";
+  private bootError = "";
+  private bootRequest: AbortController | undefined;
+  readonly guestConsole = new GuestConsole((bytes) => {
+    if (this.view.consoleInputEnabled) this.client.send({ type: "consoleInput", bytes });
+  });
   private active = false;
   private readonly listeners = new Set<() => void>();
   private view = this.createView();
@@ -120,6 +141,12 @@ export class Workbench {
     this.client.send({ type: "hello" });
     return () => {
       this.active = false;
+      if (this.bootRequest) {
+        this.bootRequest.abort();
+        this.bootRequest = undefined;
+        this.pending = undefined;
+        this.publish();
+      }
       unsubscribe();
     };
   }
@@ -129,6 +156,7 @@ export class Workbench {
     this.pending = "reading";
     this.pendingName = file.name;
     this.loadError = "";
+    this.bootError = "";
     this.publish();
     try {
       const image = await file.arrayBuffer();
@@ -143,10 +171,37 @@ export class Workbench {
     }
   }
 
+  async bootLinux(directory: string): Promise<void> {
+    if (!this.view.controls.load) return;
+    const request = new AbortController();
+    this.bootRequest = request;
+    this.pending = "download";
+    this.loadError = "";
+    this.bootError = "";
+    this.publish();
+    try {
+      const boot = await fetchLinuxImages(directory, request.signal);
+      if (request.signal.aborted) return;
+      this.pending = "boot";
+      this.publish();
+      this.client.send(boot);
+    } catch (error) {
+      if (request.signal.aborted) return;
+      this.pending = undefined;
+      this.bootError = error instanceof Error ? error.message : "Cannot load Linux images";
+      this.publish();
+    } finally {
+      // Abort any other fetches if one of the parallel downloads failed.
+      request.abort();
+      if (this.bootRequest === request) this.bootRequest = undefined;
+    }
+  }
+
   command(command: Command): void {
     if (!this.view.controls[command]) return;
-    this.pending = "command";
+    this.pending = command === "reset" && this.program?.kind === "linux" ? "reboot" : "command";
     this.loadError = "";
+    this.bootError = "";
     this.publish();
     const message: UiToMachineMessage =
       command === "step" ? { type: "step", count: 1 } : { type: command };
@@ -157,10 +212,7 @@ export class Workbench {
     this.connection = nextConnection(this.connection, event);
     switch (event.type) {
       case "state":
-        this.previous = this.state;
-        this.state = event;
-        if (this.pending === "load" && event.status === "loaded") this.fileName = this.pendingName;
-        this.pending = undefined;
+        this.receiveState(event);
         break;
       case "loadError":
         this.loadError = event.message;
@@ -168,21 +220,68 @@ export class Workbench {
         this.pending = this.pending === "load" ? "rejectedLoad" : undefined;
         break;
       case "connectionError":
+        if (this.linuxProgress()) this.bootError = "The machine Worker disconnected";
+        this.bootRequest?.abort();
         this.pending = undefined;
         break;
       case "ready":
         break;
       case "consoleOutput":
+        if (this.program?.kind === "linux") this.guestConsole.write(event.bytes);
         return;
     }
     this.publish();
+  }
+
+  private receiveState(state: MachineState): void {
+    const periodic = this.state?.status === "running" && state.status === "running";
+    this.previous = this.state;
+    this.state = state;
+    // Running snapshots can arrive before the Worker handles a pause or reset.
+    if (periodic || this.pending === "reading" || this.pending === "download") return;
+    const pending = this.pending;
+    this.pending = undefined;
+    if (state.status === "loaded") {
+      if (pending === "load") {
+        if (this.program?.kind === "linux") this.guestConsole.reset();
+        this.program = { kind: "elf", name: this.pendingName };
+      }
+      if (pending === "boot" || pending === "reboot") {
+        this.program = { kind: "linux" };
+        this.guestConsole.reset();
+        this.pending = "startLinux";
+        this.client.send({ type: "run" });
+      }
+    }
+    if (
+      state.status === "fault" &&
+      (pending === "boot" || pending === "reboot" || pending === "startLinux")
+    ) {
+      this.bootError =
+        state.stopReason?.kind === "fatal" ? state.stopReason.message : "Machine fault";
+    }
+  }
+
+  private linuxProgress(): string {
+    if (this.pending === "download") return "Downloading Linux images…";
+    if (this.pending === "boot" || this.pending === "startLinux") return "Starting Linux…";
+    if (this.pending === "reboot") return "Restarting Linux…";
+    return "";
   }
 
   private createView() {
     const state = this.state;
     return {
       connection: connectionText(this.connection),
-      fileName: this.fileName || "No ELF loaded",
+      fileName: this.program?.kind === "elf" ? this.program.name : "No ELF loaded",
+      linuxLoaded: this.program?.kind === "linux",
+      linuxProgress: this.linuxProgress(),
+      bootError: this.bootError,
+      consoleInputEnabled:
+        this.program?.kind === "linux" &&
+        this.connection.state === "ready" &&
+        !this.pending &&
+        state?.status === "running",
       loading: this.pending === "reading" || this.pending === "load",
       loadError: this.loadError,
       status: describeStatus(state),
@@ -191,6 +290,7 @@ export class Workbench {
         state?.status ?? "empty",
         this.connection.state === "ready",
         !!this.pending,
+        !!this.program,
       ),
       registers: registerRows(state, this.previous),
       instruction:

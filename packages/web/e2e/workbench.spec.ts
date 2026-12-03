@@ -17,6 +17,7 @@ test("loads, steps and runs an ELF to pass, then resets it", async ({ page }) =>
   const pcRow = page.getByRole("row").filter({
     has: page.getByRole("rowheader", { name: "pc", exact: true }),
   });
+  const pc = pcRow.getByRole("code");
   const zeroRow = page.getByRole("row").filter({
     has: page.getByRole("rowheader", { name: "x0", exact: true }),
   });
@@ -28,22 +29,22 @@ test("loads, steps and runs an ELF to pass, then resets it", async ({ page }) =>
   await page.getByLabel("ELF file", { exact: true }).setInputFiles(fixture);
   await expect(page.getByLabel("Loaded file", { exact: true })).toHaveText("rv32ui-p-add");
   await expect(page.getByLabel("Execution status")).toHaveText("loaded");
-  await expect(page.getByLabel("pc", { exact: true })).toHaveText("0x80000000");
-  await expect(page.getByLabel("instret", { exact: true })).toHaveText("0");
+  await expect(pc).toHaveText("0x80000000");
+  await expect(page.locator(".instret")).toHaveText("0");
   await expect(instruction).toContainText("0x80000000: 0x0500006f");
   await expect(instruction).toContainText("j");
   await step.click();
-  await expect(page.getByLabel("pc", { exact: true })).toHaveText("0x80000050");
+  await expect(pc).toHaveText("0x80000050");
   await expect(pcRow).toHaveClass("changed");
   await expect(pcRow).toMatchAriaSnapshot(`
     - row:
-      - cell:
-        - status "pc": "0x80000050"
+      - cell "0x80000050 changed":
+        - code: "0x80000050"
         - text: changed
   `);
   expect(await pcRow.ariaSnapshot()).not.toContain("●");
   expect(await zeroRow.ariaSnapshot()).not.toMatch(/\bchanged\b/i);
-  await expect(page.getByLabel("instret", { exact: true })).toHaveText("1");
+  await expect(page.locator(".instret")).toHaveText("1");
   await expect(page.getByLabel("Execution status")).toHaveText("paused");
   await run.click();
   await expect(page.getByLabel("Execution status")).toHaveText("halted · exit code 0 (pass)");
@@ -52,13 +53,13 @@ test("loads, steps and runs an ELF to pass, then resets it", async ({ page }) =>
   await expect(pause).toBeDisabled();
   await reset.click();
   await expect(page.getByLabel("Execution status")).toHaveText("loaded");
-  await expect(page.getByLabel("pc", { exact: true })).toHaveText("0x80000000");
-  await expect(page.getByLabel("instret", { exact: true })).toHaveText("0");
+  await expect(pc).toHaveText("0x80000000");
+  await expect(page.locator(".instret")).toHaveText("0");
   // Selecting the same file again must fire another load.
   await step.click();
-  await expect(page.getByLabel("instret", { exact: true })).toHaveText("1");
+  await expect(page.locator(".instret")).toHaveText("1");
   await page.getByLabel("ELF file", { exact: true }).setInputFiles(fixture);
-  await expect(page.getByLabel("instret", { exact: true })).toHaveText("0");
+  await expect(page.locator(".instret")).toHaveText("0");
 });
 
 test("reports a non-ELF load and recovers with a valid file", async ({ page }) => {
@@ -82,7 +83,7 @@ test("reports a non-ELF load and recovers with a valid file", async ({ page }) =
   await expect(page.getByRole("alert")).toContainText("not-an-elf.txt");
   await expect(page.getByLabel("Loaded file", { exact: true })).toHaveText("rv32ui-p-add");
   await page.getByRole("button", { name: "Step", exact: true }).click();
-  await expect(page.getByLabel("instret", { exact: true })).toHaveText("1");
+  await expect(page.locator(".instret")).toHaveText("1");
 });
 
 test("shows a Worker load fault and keeps the previous program name", async ({ page }) => {
@@ -185,13 +186,13 @@ test("pauses a running program and resets it", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Step", exact: true })).toBeDisabled();
   await page.getByRole("button", { name: "Pause", exact: true }).click();
   await expect(page.getByLabel("Execution status")).toHaveText("paused");
-  const retired = await page.getByLabel("instret", { exact: true }).textContent();
+  const retired = await page.locator(".instret").textContent();
   expect(Number(retired)).toBeGreaterThan(0);
   await page.getByRole("button", { name: "Step", exact: true }).click();
-  await expect(page.getByLabel("instret", { exact: true })).toHaveText(String(Number(retired) + 1));
+  await expect(page.locator(".instret")).toHaveText(String(Number(retired) + 1));
   await page.getByRole("button", { name: "Run", exact: true }).click();
   await expect(page.getByLabel("Execution status")).toHaveText("running");
   await page.getByRole("button", { name: "Reset", exact: true }).click();
   await expect(page.getByLabel("Execution status")).toHaveText("loaded");
-  await expect(page.getByLabel("instret", { exact: true })).toHaveText("0");
+  await expect(page.locator(".instret")).toHaveText("0");
 });

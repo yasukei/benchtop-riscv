@@ -19,6 +19,7 @@ Until 1.0.0, any release may break compatibility.
 - Reproducible RV32IMA guest fixtures with OpenSBI, Linux and a BusyBox shell, with corresponding source.
 - Node virt board runner that boots the pinned OpenSBI and Linux images to a BusyBox shell over the UART console.
 - RV32 `mstatush` CSR (`0x310`) for OpenSBI startup. Reads return zero and writes are ignored.
+- Boot the bundled Linux guest in the browser and use its BusyBox shell in the terminal. GitHub Pages includes the matching source archive.
 
 ### Fixed
 

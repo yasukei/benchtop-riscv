@@ -24,5 +24,8 @@ test("loads the app and connects to the machine Worker without console errors", 
     async (link: HTMLLinkElement) => (await fetch(link.href)).status,
   );
   expect(status).toBe(200);
+  const licenses = await page.request.get(new URL("third-party-licenses.md", page.url()).href);
+  expect(licenses.ok()).toBe(true);
+  expect(await licenses.text()).toContain("The xterm.js authors");
   expect(errors).toEqual([]);
 });

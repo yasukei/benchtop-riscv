@@ -1,7 +1,11 @@
 import type { MachineState, MachineStatus, UiToMachineMessage } from "@benchtop-riscv/core";
 import { describe, expect, it, vi } from "vitest";
 import type { ClientEvent } from "./machine-client.js";
+import type { LinuxBoot } from "./linux-images.js";
+import { fetchLinuxImages } from "./linux-images.js";
 import { controlsFor, describeStatus, formatHex, registerRows, Workbench } from "./workbench.js";
+
+vi.mock("./linux-images.js", () => ({ fetchLinuxImages: vi.fn() }));
 
 function state(overrides: Partial<MachineState> = {}): MachineState {
   return {
@@ -45,9 +49,13 @@ describe("enabling rules", () => {
     ["fault", [true, false, false, false, true]],
   ];
   it.each(cases)("enables applicable controls for %s", (status, expected) => {
-    expect(Object.values(controlsFor(status, true, false))).toEqual(expected);
-    expect(Object.values(controlsFor(status, false, false))).toEqual(Array(5).fill(false));
-    expect(Object.values(controlsFor(status, true, true))).toEqual(Array(5).fill(false));
+    expect(Object.values(controlsFor(status, true, false, status !== "empty"))).toEqual(expected);
+    expect(Object.values(controlsFor(status, false, false, status !== "empty"))).toEqual(
+      Array(5).fill(false),
+    );
+    expect(Object.values(controlsFor(status, true, true, status !== "empty"))).toEqual(
+      Array(5).fill(false),
+    );
   });
 });
 
@@ -208,6 +216,7 @@ describe("Workbench", () => {
         fileName: hasPreviousFile ? file.name : "No ELF loaded",
         loading: false,
         status: "fault · Device initialization failed",
+        controls: { reset: hasPreviousFile },
       });
     },
   );
@@ -257,5 +266,102 @@ describe("Workbench", () => {
     const { workbench, snapshot } = setup();
     snapshot({ instruction: undefined });
     expect(workbench.getSnapshot().instruction).toBe("0x80000000: unavailable");
+  });
+});
+
+const boot: LinuxBoot = {
+  type: "boot",
+  firmware: { format: "raw", image: new ArrayBuffer(1), runtimeSize: 320512 },
+  kernel: new ArrayBuffer(2),
+  initramfs: new ArrayBuffer(3),
+  bootargs: "console=ttyS0,115200",
+};
+
+describe("Linux controls", () => {
+  it("downloads, boots, runs and reboots the guest with a fresh console", async () => {
+    vi.mocked(fetchLinuxImages).mockResolvedValueOnce(boot);
+    const { workbench, file, snapshot, send, emit } = setup();
+    const write = vi.fn();
+    let type: (text: string) => void = () => {};
+    workbench.guestConsole.attach({
+      write,
+      onData(listener) {
+        type = listener;
+        return { dispose() {} };
+      },
+    });
+
+    const start = workbench.bootLinux("/linux/test/");
+    expect(workbench.getSnapshot().linuxProgress).toBe("Downloading Linux images…");
+    expect(workbench.getSnapshot().controls.load).toBe(false);
+    await workbench.loadFile(file);
+    await start;
+    expect(fetchLinuxImages).toHaveBeenLastCalledWith("/linux/test/", expect.any(AbortSignal));
+    expect(send.mock.calls.map(([message]) => message.type)).toEqual(["hello", "boot"]);
+    expect(send).toHaveBeenLastCalledWith(boot);
+    expect(workbench.getSnapshot().linuxProgress).toBe("Starting Linux…");
+    snapshot();
+    expect(send).toHaveBeenLastCalledWith({ type: "run" });
+    expect(write).toHaveBeenCalledWith("\x1bc");
+    snapshot({ status: "running" });
+    expect(workbench.getSnapshot().linuxProgress).toBe("");
+    type("a");
+    expect(send).toHaveBeenLastCalledWith({ type: "consoleInput", bytes: Uint8Array.of(97) });
+    emit({ type: "consoleOutput", bytes: Uint8Array.of(65) });
+    expect(write).toHaveBeenLastCalledWith("A");
+
+    workbench.command("reset");
+    expect(workbench.getSnapshot().linuxProgress).toBe("Restarting Linux…");
+    expect(send).toHaveBeenLastCalledWith({ type: "reset" });
+    snapshot({ status: "running", instret: 100 });
+    expect(workbench.getSnapshot().controls.pause).toBe(false);
+    snapshot();
+    expect(write).toHaveBeenLastCalledWith("\x1bc");
+    expect(send).toHaveBeenLastCalledWith({ type: "run" });
+
+    snapshot({ status: "running" });
+    workbench.command("pause");
+    snapshot({ status: "paused" });
+    type("ignored");
+    expect(send).toHaveBeenLastCalledWith({ type: "pause" });
+    await workbench.loadFile(file);
+    snapshot();
+    expect(workbench.getSnapshot()).toMatchObject({ fileName: "add.elf", linuxLoaded: false });
+    expect(write).toHaveBeenCalledTimes(4);
+  });
+
+  it("reports download and Worker boot errors and allows retry", async () => {
+    vi.mocked(fetchLinuxImages).mockRejectedValueOnce(new Error("Image.gz: HTTP 503"));
+    const { workbench, send, snapshot } = setup();
+    await workbench.bootLinux("/linux/test/");
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(workbench.getSnapshot()).toMatchObject({
+      bootError: "Image.gz: HTTP 503",
+      linuxProgress: "",
+      controls: { load: true, reset: false },
+    });
+
+    vi.mocked(fetchLinuxImages).mockResolvedValueOnce(boot);
+    await workbench.bootLinux("/linux/test/");
+    snapshot({ status: "fault", stopReason: { kind: "fatal", message: "Bad boot image" } });
+    expect(workbench.getSnapshot()).toMatchObject({
+      bootError: "Bad boot image",
+      linuxProgress: "",
+      controls: { load: true, reset: false },
+    });
+    expect(send).toHaveBeenLastCalledWith(boot);
+  });
+
+  it("cancels the download when the Worker disconnects", async () => {
+    vi.mocked(fetchLinuxImages).mockResolvedValueOnce(boot);
+    const { workbench, send, emit } = setup();
+    const start = workbench.bootLinux("/linux/test/");
+    emit({ type: "connectionError" });
+    await start;
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(workbench.getSnapshot()).toMatchObject({
+      bootError: "The machine Worker disconnected",
+      controls: { load: false, reset: false },
+    });
   });
 });

@@ -58,7 +58,7 @@ button:disabled {
   cursor: default;
 }
 code,
-output[aria-label="instret"],
+.instret,
 table {
   font-family: ui-monospace, monospace;
   font-variant-numeric: tabular-nums;
@@ -96,4 +96,30 @@ td {
   border-left: 4px solid #e75050;
   padding-left: 12px;
   overflow-wrap: anywhere;
+}
+
+.linux-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-bottom: 16px;
+}
+.linux-progress:empty {
+  margin: 0;
+}
+.terminal-viewport {
+  overflow-x: auto;
+  padding: 8px;
+  border-radius: 4px;
+  background: #101720;
+}
+.terminal {
+  min-width: calc(80ch + 20px);
+  font-family: monospace;
+  font-size: 15px;
+}
+.terminal-viewport:focus-within {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
 }
