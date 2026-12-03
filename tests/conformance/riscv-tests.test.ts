@@ -147,8 +147,9 @@ const instructionBudget = 1_000_000; // Instruction attempts, including traps; n
 // In the pinned dumps, TESTNUM is at most 128 across the physical suites.
 // Ordinary failures report TESTNUM directly, below the highest bit of the mask.
 const otherExceptionMask = 1337 >>> 1;
-// env/v wtf() writes 841 for an unexpected machine-mode trap.
-const virtualTrapExitCode = 841 >>> 1;
+// An M-mode trap during env/v boot can halt through wtf(), which writes 841.
+// A trap from U-mode or S-mode can re-enter wtf() when its stack write faults.
+const virtualBootTrapExitCode = 841 >>> 1;
 
 function checkFixtureList(files: readonly string[]): void {
   const missing = expectedFiles.filter((name) => !files.includes(name));
@@ -170,7 +171,7 @@ function readFixtureList(directory: string): string[] {
 function failureMessage(suite: SuiteName, stop: StopReason, pc: number, elf: ElfFile): string {
   if (stop.kind === "halt") {
     if (suite === "rv32ui-v") {
-      if (stop.exitCode === virtualTrapExitCode) {
+      if (stop.exitCode === virtualBootTrapExitCode) {
         return `Unexpected trap (riscv-tests wtf; HTIF exit code ${stop.exitCode})`;
       }
     } else if ((stop.exitCode & otherExceptionMask) === otherExceptionMask) {
@@ -182,6 +183,7 @@ function failureMessage(suite: SuiteName, stop: StopReason, pc: number, elf: Elf
     (segment) => pc >= segment.paddr && pc + 4 <= segment.paddr + segment.fileBytes.length,
   );
   let instruction = "unavailable (PC outside file-backed ELF segments)";
+  let symbol: string | undefined;
   if (segment !== undefined) {
     const offset = pc - segment.paddr;
     const bytes = segment.fileBytes;
@@ -190,6 +192,12 @@ function failureMessage(suite: SuiteName, stop: StopReason, pc: number, elf: Elf
       true,
     );
     instruction = disassemble(word, pc);
+    const vaddr = segment.vaddr + offset;
+    symbol = elf.symbols.find(({ name, value, size, type }) => {
+      if (name === "") return false;
+      if (type === 2) return vaddr >= value && vaddr < value + Math.max(size, 1); // STT_FUNC
+      return type === 0 && vaddr === value; // STT_NOTYPE, e.g. the trap_vector assembly label.
+    })?.name;
   }
   const reason =
     stop.kind === "fatal"
@@ -199,7 +207,12 @@ function failureMessage(suite: SuiteName, stop: StopReason, pc: number, elf: Elf
         : stop.kind;
   // The original ELF is available without exposing the board's private RAM. Label it
   // explicitly: self-modifying code can differ from the original instruction bytes.
-  return `${reason}; PC 0x${pc.toString(16).padStart(8, "0")}; ELF disassembly: ${instruction}`;
+  const label = symbol === undefined ? "" : ` <${symbol}>`;
+  const trapContext =
+    suite === "rv32ui-v" && stop.kind === "budget" && (symbol === "wtf" || symbol === "trap_vector")
+      ? " (unexpected trap in env/v M-mode handler)"
+      : "";
+  return `${reason}${trapContext}; PC 0x${pc.toString(16).padStart(8, "0")}${label}; ELF disassembly: ${instruction}`;
 }
 
 describe("riscv-tests fixture lists", () => {
@@ -279,32 +292,48 @@ describe("riscv-tests failure diagnostics", () => {
     },
   );
 
+  function runWithIllegalInstruction(suite: SuiteName, pc: number, instruction: number) {
+    // Patch an in-memory copy so the committed fixtures stay intact.
+    const elf = parseElf(readFileSync(resolve(fixtureDirectory, `${suite}-add`)));
+    const segment = elf.segments.find(
+      (segment) => pc >= segment.paddr && pc + 4 <= segment.paddr + segment.fileBytes.length,
+    )!;
+    const bytes = segment.fileBytes;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const offset = pc - segment.paddr;
+    expect(view.getUint32(offset, true)).toBe(instruction);
+    view.setUint32(offset, 0, true); // Illegal instruction.
+
+    const board = createTestBoard();
+    board.load(elf);
+    const stop = board.run(instructionBudget);
+    return { stop, pc: board.hart.pc, elf };
+  }
+
   it.each([
     ["rv32ui-p", 0x8000_01b0, 0x00c5_8733, 669, "other_exception"], // add in test_3
     ["rv32ui-v", 0x8000_2844, 0xf140_27f3, 420, "wtf"], // csrr in vm_boot
   ] as const)(
-    "reports an illegal instruction in %s as an unexpected trap",
+    "reports an illegal instruction in %s that halts through the trap handler",
     (suite, pc, instruction, exitCode, handler) => {
-      // Patch an in-memory copy so the committed fixtures stay intact.
-      const patchedElf = parseElf(readFileSync(resolve(fixtureDirectory, `${suite}-add`)));
-      const segment = patchedElf.segments.find(
-        (segment) => pc >= segment.paddr && pc + 4 <= segment.paddr + segment.fileBytes.length,
-      )!;
-      const bytes = segment.fileBytes;
-      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      const offset = pc - segment.paddr;
-      expect(view.getUint32(offset, true)).toBe(instruction);
-      view.setUint32(offset, 0, true); // Illegal instruction.
-
-      const board = createTestBoard();
-      board.load(patchedElf);
-      const stop = board.run(instructionBudget);
+      const { stop, pc: stopPc, elf } = runWithIllegalInstruction(suite, pc, instruction);
       expect(stop).toEqual({ kind: "halt", exitCode });
-      expect(failureMessage(suite, stop, board.hart.pc, patchedElf)).toBe(
+      expect(failureMessage(suite, stop, stopPc, elf)).toBe(
         `Unexpected trap (riscv-tests ${handler}; HTIF exit code ${exitCode})`,
       );
     },
   );
+
+  it("reports budget exhaustion in wtf after a U-mode illegal instruction in rv32ui-v", () => {
+    // Replace test_3's add a4,a1,a2, which runs after vm_boot enters U-mode.
+    const { stop, pc, elf } = runWithIllegalInstruction("rv32ui-v", 0x8000_2a64, 0x00c5_8733);
+    expect(stop).toEqual({ kind: "budget" });
+    const message = failureMessage("rv32ui-v", stop, pc, elf);
+    expect(message).toContain(
+      "budget exhausted after 1000000 instruction attempts (unexpected trap in env/v M-mode handler)",
+    );
+    expect(message).toContain("<wtf>; ELF disassembly:");
+  });
 
   it.each([
     [{ kind: "budget" }, "budget exhausted after 1000000 instruction attempts"],
@@ -312,7 +341,7 @@ describe("riscv-tests failure diagnostics", () => {
   ] as const)("reports the stop reason, PC and disassembly for %j", (stop, reason) => {
     const message = failureMessage("rv32ui-p", stop, 0x8000_0004, elf);
     expect(message).toContain(reason);
-    expect(message).toContain("PC 0x80000004; ELF disassembly: csrr\tt5,mcause");
+    expect(message).toContain("PC 0x80000004 <trap_vector>; ELF disassembly: csrr\tt5,mcause");
   });
 
   it("keeps the stop reason and PC when disassembly is unavailable", () => {
