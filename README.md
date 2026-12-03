@@ -15,6 +15,19 @@ The [Linux guest fixture README](tests/fixtures/linux-rv32/README.md) links to t
 corresponding source for the pinned OpenSBI, Linux and BusyBox images and explains how to
 rebuild them. The guest components carry their own licenses.
 
+Boot the pinned images on the virt board in Node.
+
+```sh
+pnpm run:virt tests/fixtures/linux-rv32
+```
+
+Pass a directory containing `fw_dynamic.bin.gz`, `Image.gz`, `rootfs.cpio.gz` and
+`firmware-footprint.json`. The command builds the machine, boots the supplied images
+and connects the guest UART to stdin and stdout. At the BusyBox prompt, type a shell
+command. Press Ctrl+] in a terminal to leave the emulator. If the guest cannot
+keep up with terminal input, the runner queues up to 64 KiB and discards excess
+input until space is available.
+
 ## Development
 
 Requirements: Node.js 26 or later (the CI major is pinned in `.node-version`) and pnpm (the
@@ -32,6 +45,8 @@ Other scripts:
 - `pnpm dev` – start the web app
 - `pnpm build` – build every package; run before submitting a PR
 - `pnpm format` – format all files with Prettier
+- `pnpm test:boot` – boot the pinned guest and check a shell command over UART (run separately
+  from `pnpm test` and included in CI)
 - `pnpm test:coverage` – unit and conformance tests with V8 coverage; open
   `coverage/index.html` for the HTML report
 - `pnpm test:e2e` – end-to-end tests (Playwright) for UI changes, on port 14173 by default.

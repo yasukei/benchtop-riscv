@@ -13,10 +13,12 @@
     "dev": "pnpm --filter @benchtop-riscv/web dev",
     "build": "pnpm -r build",
     "run:elf": "pnpm --filter \"@benchtop-riscv/machine...\" build && node scripts/run-elf.ts",
+    "run:virt": "pnpm --filter \"@benchtop-riscv/machine...\" build 1>&2 && node scripts/run-virt.ts",
     "typecheck": "tsc -p tsconfig.json && pnpm -r typecheck",
     "lint": "eslint . && depcruise packages tests && prettier --check .",
     "format": "prettier --write .",
     "test": "vitest run",
+    "test:boot": "vitest run -c vitest.boot.config.ts",
     "test:coverage": "vitest run --coverage",
     "test:e2e": "playwright test",
     "test:e2e:pages": "playwright test -c playwright.pages.config.ts"
