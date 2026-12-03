@@ -251,6 +251,84 @@ describe("Sv32 permissions", () => {
   });
 });
 
+describe("Sv32 debug translation", () => {
+  it.each([
+    ["4 KiB page", false, codePte, codePhysical],
+    ["megapage", true, rootPte(code), code & 0x3f_ffff],
+  ] as const)("matches a guest fetch through a %s", (_name, megapage, leaf, physical) => {
+    const { hart, bus, pte, put, wordAt, enter } = fixture();
+    if (megapage) pte(leaf, 0, valid | execute);
+    put(physical, nop);
+    enter("S");
+    const original = wordAt(leaf);
+    bus.loads.length = 0;
+
+    expect(hart.debugTranslate(hart.pc)).toBe(physical);
+    expect(wordAt(leaf)).toBe(original);
+    expect(bus.loads).toEqual(
+      (megapage ? [rootPte(code)] : [rootPte(code), codePte]).map((address) => ({
+        address,
+        size: 4,
+        kind: "page-table",
+      })),
+    );
+    hart.step();
+    expect(hart.pc).toBe(code + 4);
+    expect(wordAt(leaf)).toBe(original | accessed);
+  });
+
+  it("leaves PTEs, CSRs and the hart unchanged when inspecting stores and faults", () => {
+    const { hart, bus, put, pte, wordAt, enter } = fixture();
+    enter("S");
+    put(codePte, 0);
+    pte(rootPte(0x1000_0000), aboveBus, valid);
+    const original = wordAt(dataPte);
+    const csrs = { ...hart["csrs"] };
+    const registers = hart.x.slice();
+    const retired = hart.instret;
+
+    expect(hart.debugTranslate(data, "store")).toBe(dataPhysical);
+    expect(hart.debugTranslate(data)).toBeUndefined(); // Data page lacks execute permission.
+    expect(hart.debugTranslate(code)).toBeUndefined(); // Invalid leaf.
+    expect(hart.debugTranslate(0x1000_0000)).toBeUndefined(); // PTE outside the bus width.
+    expect(wordAt(dataPte)).toBe(original);
+    expect(bus.stores).toEqual([]);
+    expect({ ...hart["csrs"] }).toEqual(csrs);
+    expect(hart.x).toEqual(registers);
+    expect(hart.instret).toBe(retired);
+    expect(hart.pc).toBe(code);
+  });
+
+  it("does not touch a device when the page table points to MMIO", () => {
+    const { hart, bus, pte, enter } = fixture();
+    const mmio = 0x1000_0000;
+    pte(rootPte(code), mmio, valid);
+    enter("S");
+    const load = bus.load.bind(bus);
+    const readDevice = vi.fn();
+    vi.spyOn(bus, "load").mockImplementation((address, size, kind) => {
+      if (address === leafPte(mmio, code)) {
+        if (kind === "page-table") throw new BusError(address, "load");
+        readDevice();
+        return 0;
+      }
+      return load(address, size, kind);
+    });
+
+    expect(hart.debugTranslate(code)).toBeUndefined();
+    expect(readDevice).not.toHaveBeenCalled();
+  });
+
+  it("uses physical addresses for M-mode fetches even with MPRV and Sv32 enabled", () => {
+    const { hart, bus, csr } = fixture();
+    csr(0x300, mprv | (1 << 11));
+    bus.loads.length = 0;
+
+    expect(hart.debugTranslate(code)).toBe(code);
+    expect(bus.loads).toEqual([]);
+  });
+});
+
 describe("Sv32 traps", () => {
   const accessCases = [
     ["fetch", nop, 12, 1],

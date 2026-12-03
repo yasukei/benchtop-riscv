@@ -78,6 +78,62 @@ describe("MachineClient", () => {
     expect(events).toEqual(messages);
   });
 
+  it("transfers boot images and carries console bytes in both directions", () => {
+    const worker = new FakeWorker();
+    const client = new MachineClient(worker);
+    const events: ClientEvent[] = [];
+    client.subscribe((event) => events.push(event));
+    const firmware = Uint8Array.of(1).buffer;
+    const kernel = Uint8Array.of(2).buffer;
+    const initramfs = Uint8Array.of(3).buffer;
+    const boot = {
+      type: "boot",
+      firmware: { format: "raw", image: firmware, runtimeSize: 4096 },
+      kernel,
+      initramfs,
+      bootargs: "console=ttyS0",
+    } as const;
+    client.send(boot);
+    expect(worker.transfers[0]).toEqual([firmware, kernel, initramfs]);
+    const received = structuredClone(boot, { transfer: worker.transfers[0] });
+    expect([firmware.byteLength, kernel.byteLength, initramfs.byteLength]).toEqual([0, 0, 0]);
+    expect(received).toEqual({
+      type: "boot",
+      firmware: { format: "raw", image: Uint8Array.of(1).buffer, runtimeSize: 4096 },
+      kernel: Uint8Array.of(2).buffer,
+      initramfs: Uint8Array.of(3).buffer,
+      bootargs: "console=ttyS0",
+    });
+
+    const input = { type: "consoleInput", bytes: Uint8Array.of(0x0d) } as const;
+    const output = { type: "consoleOutput", bytes: Uint8Array.of(0x0d, 0x0a) } as const;
+    client.send(input);
+    worker.dispatch("message", output);
+    expect(worker.sent[1]).toEqual(input);
+    expect(worker.transfers[1]).toBeUndefined();
+    expect(events).toEqual([output]);
+  });
+
+  it("transfers a buffer only once if boot images share it", () => {
+    const worker = new FakeWorker();
+    const client = new MachineClient(worker);
+    const firmware = new ArrayBuffer(64);
+    const shared = new ArrayBuffer(64);
+
+    client.send({
+      type: "boot",
+      firmware: { format: "raw", image: firmware, runtimeSize: 4096 },
+      kernel: shared,
+      initramfs: shared,
+      bootargs: "",
+    });
+
+    expect(worker.transfers[0]).toEqual([firmware, shared]);
+    const received = structuredClone(worker.sent[0], { transfer: worker.transfers[0] });
+    expect(received?.type).toBe("boot");
+    if (received?.type === "boot") expect(received.kernel).toBe(received.initramfs);
+  });
+
   it("reports Worker errors as connection errors", () => {
     const worker = new FakeWorker();
     const client = new MachineClient(worker);

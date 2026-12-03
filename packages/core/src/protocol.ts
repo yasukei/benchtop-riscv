@@ -19,6 +19,14 @@ export interface MachineState {
 export type UiToMachineMessage =
   | { type: "hello" }
   | { type: "load"; name: string; image: ArrayBuffer }
+  | {
+      type: "boot";
+      firmware: { format: "raw" | "elf"; image: ArrayBuffer; runtimeSize: number };
+      kernel: ArrayBuffer;
+      initramfs: ArrayBuffer;
+      bootargs: string;
+    }
+  | { type: "consoleInput"; bytes: Uint8Array }
   | { type: "run" }
   | { type: "pause" }
   | { type: "step"; count: number }
@@ -28,4 +36,5 @@ export type UiToMachineMessage =
 export type MachineToUiMessage =
   | { type: "ready"; isa: string }
   | ({ type: "state" } & MachineState)
+  | { type: "consoleOutput"; bytes: Uint8Array }
   | { type: "loadError"; code: string; message: string };

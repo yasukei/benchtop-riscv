@@ -36,6 +36,9 @@ export class MachineClient {
   send(message: UiToMachineMessage): void {
     if (message.type === "load") {
       this.worker.postMessage(message, [message.image]);
+    } else if (message.type === "boot") {
+      const images = new Set([message.firmware.image, message.kernel, message.initramfs]);
+      this.worker.postMessage(message, [...images]);
     } else {
       this.worker.postMessage(message);
     }

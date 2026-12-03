@@ -19,6 +19,11 @@ const ppnLowMask = 0x3ff;
 export const pageSize = 0x1000;
 const physicalLimit = 0x1_0000_0000;
 
+function translationFault(cause: number, address: number, inspect: boolean): undefined {
+  if (!inspect) throw new Trap(cause, address);
+  return undefined;
+}
+
 /** Walk the current S/U address space using physical PTE accesses. */
 export function translateSv32(
   bus: Bus,
@@ -27,13 +32,33 @@ export function translateSv32(
   privilege: 0 | 1,
   address: number,
   access: MemoryAccess,
-): number {
+): number;
+export function translateSv32(
+  bus: Bus,
+  satp: number,
+  status: number,
+  privilege: 0 | 1,
+  address: number,
+  access: MemoryAccess,
+  inspect: true,
+): number | undefined;
+export function translateSv32(
+  bus: Bus,
+  satp: number,
+  status: number,
+  privilege: 0 | 1,
+  address: number,
+  access: MemoryAccess,
+  inspect = false,
+): number | undefined {
   let table = (satp & satpPpnMask) * pageSize;
   try {
     for (let vpnShift = 22; vpnShift >= 12; vpnShift -= 10) {
       const pteAddress = table + 4 * ((address >>> vpnShift) & ppnLowMask);
       // Keep all 34 bits until the bus's physical address limit has been checked.
-      if (pteAddress >= physicalLimit) throw new Trap(accessFaultCause[access], address);
+      if (pteAddress >= physicalLimit) {
+        return translationFault(accessFaultCause[access], address, inspect);
+      }
       const pte = bus.load(pteAddress, 4, "page-table");
       if ((pte & pteValid) === 0 || (pte & (pteRead | pteWrite)) === pteWrite) break;
 
@@ -59,18 +84,22 @@ export function translateSv32(
       if ((pte & permission) === 0) break;
 
       const physical = ppn * pageSize + (address & ((1 << vpnShift) - 1));
-      if (physical >= physicalLimit) throw new Trap(accessFaultCause[access], address);
+      if (physical >= physicalLimit) {
+        return translationFault(accessFaultCause[access], address, inspect);
+      }
 
       // The single hart executes synchronously, so no guest write can interleave this update.
       const required = pteAccessed | (access === "store" ? pteDirty : 0);
-      if ((pte & required) !== required) {
+      if (!inspect && (pte & required) !== required) {
         bus.store(pteAddress, 4, (pte | required) >>> 0, "page-table");
       }
       return physical;
     }
   } catch (error) {
-    if (error instanceof BusError) throw new Trap(accessFaultCause[access], address);
+    if (error instanceof BusError) {
+      return translationFault(accessFaultCause[access], address, inspect);
+    }
     throw error;
   }
-  throw new Trap(pageFaultCause[access], address);
+  return translationFault(pageFaultCause[access], address, inspect);
 }

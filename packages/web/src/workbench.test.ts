@@ -99,6 +99,16 @@ describe("register and instruction presentation", () => {
 });
 
 describe("Workbench", () => {
+  it("keeps the current view and pending command on a console batch", () => {
+    const { workbench, emit, snapshot } = setup();
+    snapshot();
+    workbench.command("run");
+    const pending = workbench.getSnapshot();
+    emit({ type: "consoleOutput", bytes: Uint8Array.of(65) });
+    expect(workbench.getSnapshot()).toBe(pending);
+    expect(pending.controls.run).toBe(false);
+  });
+
   it("loads a file, waits for acknowledgement and sends only applicable commands", async () => {
     const { workbench, file, send, snapshot } = setup();
     workbench.command("run");

@@ -175,6 +175,25 @@ export class Hart {
     return budgetStop;
   }
 
+  /**
+   * Inspect address translation and return the physical address before any target access.
+   * The walk reads page-table RAM and leaves PTEs and trap state intact.
+   */
+  debugTranslate(address: number, access: MemoryAccess = "fetch"): number | undefined {
+    if (address !== address >>> 0) return undefined;
+    const privilege = this.pagedPrivilege(access);
+    if (privilege === undefined) return address;
+    return translateSv32(
+      this.bus,
+      this.csrs.satp,
+      this.csrs.mstatus,
+      privilege,
+      address,
+      access,
+      true,
+    );
+  }
+
   private countAttempt(): void {
     this.attemptOffset++;
     this.csrs.countAttempt();

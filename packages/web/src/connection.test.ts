@@ -21,6 +21,7 @@ describe("nextConnection", () => {
       stopReason: undefined,
     },
     { type: "loadError", code: "truncated", message: "Truncated image" },
+    { type: "consoleOutput", bytes: Uint8Array.of(65) },
   ];
   it.each(machineEvents)("keeps the connection status on $type", (event) => {
     const connection = { state: "ready", isa: "rv32i" } as const;
