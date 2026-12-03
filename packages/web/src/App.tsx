@@ -1,6 +1,14 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { LinuxTerminal } from "./LinuxTerminal.js";
 import type { MachineClient } from "./machine-client.js";
 import { Workbench } from "./workbench.js";
+
+declare const __LINUX_ASSETS__: { directory: string; sourceHref: string; sourceIsLocal: boolean };
+
+const linuxAssetPath = import.meta.env.BASE_URL + __LINUX_ASSETS__.directory;
+const linuxSourceHref = __LINUX_ASSETS__.sourceIsLocal
+  ? linuxAssetPath + __LINUX_ASSETS__.sourceHref
+  : __LINUX_ASSETS__.sourceHref;
 
 export function App({ client }: { client: MachineClient }) {
   const workbench = useMemo(() => new Workbench(client), [client]);
@@ -16,6 +24,21 @@ export function App({ client }: { client: MachineClient }) {
         </p>
       </header>
       <section aria-label="Program controls" className="panel">
+        <div className="linux-actions">
+          <button
+            disabled={!view.controls.load}
+            onClick={() => void workbench.bootLinux(linuxAssetPath)}
+          >
+            Boot Linux
+          </button>
+          <a href={linuxSourceHref} download>
+            Download Linux guest source
+          </a>
+        </div>
+        <p role="status" className="linux-progress">
+          {view.linuxProgress}
+        </p>
+        {view.bootError && <p role="alert">Linux boot failed · {view.bootError}</p>}
         <label htmlFor="elf-file">ELF file</label>
         <input
           id="elf-file"
@@ -26,9 +49,13 @@ export function App({ client }: { client: MachineClient }) {
             event.currentTarget.value = "";
           }}
         />
-        <p>
-          Loaded file: <output aria-label="Loaded file">{view.fileName}</output>
-        </p>
+        {view.linuxLoaded ? (
+          <p>Loaded system: Linux (BusyBox)</p>
+        ) : (
+          <p>
+            Loaded file: <output aria-label="Loaded file">{view.fileName}</output>
+          </p>
+        )}
         {view.loading && <p role="status">Loading ELF…</p>}
         <div className="controls">
           <button disabled={!view.controls.run} onClick={() => workbench.command("run")}>
@@ -46,10 +73,14 @@ export function App({ client }: { client: MachineClient }) {
         </div>
         <p className="execution-status">
           Status: <output aria-label="Execution status">{view.status}</output>
-          {" · "}instret: <output aria-label="instret">{view.instret}</output>
+          {" · "}instret: <span className="instret">{view.instret}</span>
         </p>
         {view.loadError && <p role="alert">loadError · {view.loadError}</p>}
       </section>
+      <LinuxTerminal
+        guestConsole={workbench.guestConsole}
+        inputEnabled={view.consoleInputEnabled}
+      />
       <section aria-labelledby="instruction-heading" className="panel">
         <h2 id="instruction-heading">Current instruction</h2>
         <code>{view.instruction}</code>
@@ -71,14 +102,14 @@ export function App({ client }: { client: MachineClient }) {
                 <th scope="row">{row.name}</th>
                 <td>{row.abi}</td>
                 <td>
-                  <output aria-label={row.name}>{row.value}</output>
+                  <code>{row.value}</code>
                   {row.changed && (
                     <>
                       <span className="change-marker" aria-hidden="true">
                         {" "}
                         ●
                       </span>
-                      <span className="visually-hidden">changed</span>
+                      <span className="visually-hidden"> changed</span>
                     </>
                   )}
                 </td>
