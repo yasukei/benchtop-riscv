@@ -37,8 +37,8 @@ Design decisions are recorded in `docs/adr/` (overview: `docs/architecture.md`).
 - `pnpm test:coverage` – unit and conformance tests with V8 coverage
 - `pnpm test:e2e` – end-to-end tests (Playwright, Chromium) on port 14173 by default.
   Set `E2E_PORT` to override it.
-- `pnpm test:e2e:pages` – GitHub Pages smoke tests under `/benchtop-riscv/` on port 14174 by default.
-  Set `E2E_PAGES_PORT` to override it.
+- `pnpm test:e2e:pages` – GitHub Pages preview checks under `/benchtop-riscv/`, including
+  Linux guest checksums, boot and a shell command. Set `E2E_PAGES_PORT` to override the default port 14174.
 
 Both commands accept port numbers from 1 to 65535. By default, they fail if the selected port is in use.
 Set `PW_REUSE_SERVER=1` locally after confirming that the configured URL serves the benchtop-riscv
