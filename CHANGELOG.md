@@ -23,6 +23,7 @@ Until 1.0.0, any release may break compatibility.
 ### Fixed
 
 - Show unexpected machine Worker errors during Reset as a fault so Reset can be retried.
+- Inspect the current instruction through Sv32 page tables and keep register snapshots available when the instruction cannot be read.
 
 ## [0.2.0] - 2026-12-01
 

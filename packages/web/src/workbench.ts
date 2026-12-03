@@ -172,6 +172,8 @@ export class Workbench {
         break;
       case "ready":
         break;
+      case "consoleOutput":
+        return;
     }
     this.publish();
   }

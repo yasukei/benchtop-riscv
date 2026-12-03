@@ -6,8 +6,12 @@ import type {
 } from "@benchtop-riscv/core";
 import { ElfError, parseElf } from "@benchtop-riscv/elf";
 import type { ElfFile } from "@benchtop-riscv/elf";
-import { createTestBoard, LoadError } from "@benchtop-riscv/machine";
-import type { TestBoard } from "@benchtop-riscv/machine";
+import { createTestBoard, createVirtBoard, LoadError } from "@benchtop-riscv/machine";
+import type { TestBoard, VirtBoard, VirtBootImages } from "@benchtop-riscv/machine";
+
+type LoadedProgram =
+  | { kind: "test"; board: TestBoard; elf: ElfFile }
+  | { kind: "virt"; board: VirtBoard; images: VirtBootImages };
 
 /** The ISA the machine implements; it grows with the milestones. */
 export const supportedIsa = "rv32ima";
@@ -25,14 +29,26 @@ export function createWorkerHost(
   post: (message: MachineToUiMessage) => void,
   scheduler: WorkerScheduler,
 ) {
-  let board: TestBoard | undefined;
-  let lastElf: ElfFile | undefined;
+  let program: LoadedProgram | undefined;
+  const input: Uint8Array[] = [];
+  const output: number[] = [];
   let status: MachineStatus = "empty";
   let stopReason: StopReason | undefined;
   let generation = 0;
   let lastStateAt = -Infinity;
 
+  function inspectInstruction(board: TestBoard | VirtBoard): number | undefined {
+    try {
+      const address = board.hart.debugTranslate(board.hart.pc);
+      return address === undefined ? undefined : board.readWord(address);
+    } catch {
+      // A snapshot can still report registers and a stop reason if inspection fails.
+      return undefined;
+    }
+  }
+
   function postState(): void {
+    const board = program?.board;
     const hart = board?.hart;
     post({
       type: "state",
@@ -40,7 +56,7 @@ export function createWorkerHost(
       pc: hart?.pc ?? 0,
       x: hart ? Array.from(hart.x) : Array<number>(32).fill(0),
       instret: hart?.instret ?? 0,
-      instruction: hart ? board?.readWord(hart.pc) : undefined,
+      instruction: board ? inspectInstruction(board) : undefined,
       stopReason,
     });
     lastStateAt = scheduler.now();
@@ -58,25 +74,56 @@ export function createWorkerHost(
     stopReason = { kind: "fatal", message };
   }
 
+  function markLoaded(): void {
+    input.length = 0;
+    output.length = 0;
+    generation++;
+    status = "loaded";
+    stopReason = undefined;
+  }
+
+  function deliverInput(board: VirtBoard): void {
+    while (input[0]) {
+      const bytes = input[0];
+      const accepted = board.pushInput(bytes);
+      if (accepted < bytes.length) {
+        // Retry the remainder at the next boundary after the guest has had a chance to read.
+        if (accepted > 0) input[0] = bytes.subarray(accepted);
+        break;
+      }
+      input.shift();
+    }
+  }
+
   function execute(count: number): void {
+    if (!program) return;
     try {
-      stopReason = board!.run(count);
+      if (program.kind === "virt") deliverInput(program.board);
+      stopReason = program.board.run(count);
+      switch (stopReason.kind) {
+        case "halt":
+          status = "halted";
+          break;
+        case "fatal":
+          status = "fault";
+          break;
+        case "breakpoint":
+          status = "paused";
+          break;
+        case "budget":
+          break;
+      }
     } catch (error) {
       recordFault(error);
-      return;
     }
-    switch (stopReason.kind) {
-      case "halt":
-        status = "halted";
-        break;
-      case "fatal":
-        status = "fault";
-        break;
-      case "breakpoint":
-        status = "paused";
-        break;
-      case "budget":
-        break;
+    if (output.length > 0) {
+      try {
+        post({ type: "consoleOutput", bytes: Uint8Array.from(output) });
+      } catch (error) {
+        if (status !== "fault") recordFault(error);
+      } finally {
+        output.length = 0;
+      }
     }
   }
 
@@ -100,12 +147,11 @@ export function createWorkerHost(
         case "load": {
           try {
             const elf = parseElf(new Uint8Array(message.image));
-            const target = board ?? createTestBoard();
+            const target = program?.kind === "test" ? program.board : createTestBoard();
             // The board validates before changing RAM, preserving a running
             // program and its reset image when a replacement is rejected.
             target.load(elf);
-            board = target;
-            lastElf = elf;
+            program = { kind: "test", board: target, elf };
           } catch (error) {
             if (error instanceof ElfError || error instanceof LoadError) {
               post({
@@ -118,11 +164,36 @@ export function createWorkerHost(
             }
             break;
           }
-          generation++;
-          status = "loaded";
-          stopReason = undefined;
+          markLoaded();
           break;
         }
+        case "boot": {
+          try {
+            const images: VirtBootImages = {
+              firmware: {
+                format: message.firmware.format,
+                bytes: new Uint8Array(message.firmware.image),
+                runtimeSize: message.firmware.runtimeSize,
+              },
+              kernel: new Uint8Array(message.kernel),
+              initramfs: new Uint8Array(message.initramfs),
+              bootargs: message.bootargs,
+            };
+            const target =
+              program?.kind === "virt"
+                ? program.board
+                : createVirtBoard({ onTransmit: (byte) => output.push(byte) });
+            target.load(images);
+            program = { kind: "virt", board: target, images };
+            markLoaded();
+          } catch (error) {
+            recordFault(error);
+          }
+          break;
+        }
+        case "consoleInput":
+          if (program?.kind === "virt" && message.bytes.length > 0) input.push(message.bytes);
+          return;
         case "run":
           if (status === "loaded" || status === "paused") {
             status = "running";
@@ -146,16 +217,14 @@ export function createWorkerHost(
           }
           break;
         case "reset":
-          if (board && lastElf) {
+          if (program) {
             try {
-              board.load(lastElf);
+              if (program.kind === "virt") program.board.load(program.images);
+              else program.board.load(program.elf);
+              markLoaded();
             } catch (error) {
               recordFault(error);
-              break;
             }
-            generation++;
-            status = "loaded";
-            stopReason = undefined;
           }
           break;
       }

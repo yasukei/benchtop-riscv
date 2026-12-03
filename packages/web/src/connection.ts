@@ -12,6 +12,7 @@ export function nextConnection(current: Connection, event: ClientEvent): Connect
       return { state: "error" };
     case "state":
     case "loadError":
+    case "consoleOutput":
       return current;
   }
 }

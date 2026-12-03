@@ -1,6 +1,6 @@
 import type { MachineToUiMessage, StopReason, UiToMachineMessage } from "@benchtop-riscv/core";
 import * as machine from "@benchtop-riscv/machine";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWorkerHost, supportedIsa, type WorkerScheduler } from "./worker-host.js";
 
 const base = 0x8000_0000;
@@ -441,5 +441,243 @@ describe("createWorkerHost", () => {
       host.handle({ type: "step", count: 1 });
       expect(board.run).toHaveBeenCalledTimes(1);
     }
+  });
+});
+
+type Boot = Extract<UiToMachineMessage, { type: "boot" }>;
+
+function makeBoot(words: number[] = [loop]): Boot {
+  const image = new ArrayBuffer(words.length * 4);
+  const code = new DataView(image);
+  words.forEach((word, index) => code.setUint32(index * 4, word, true));
+  const kernel = new ArrayBuffer(64);
+  const header = new DataView(kernel);
+  header.setBigUint64(16, 64n, true); // image_size
+  header.setUint32(32, 2, true); // header version
+  header.setUint32(56, 0x0543_5352, true); // Linux Image magic2
+  return {
+    type: "boot",
+    firmware: { format: "raw", image, runtimeSize: 0x3000 },
+    kernel,
+    initramfs: Uint8Array.of(1, 2, 3).buffer,
+    bootargs: "console=ttyS0",
+  };
+}
+
+const uartProgram = [
+  0x100000b7, // lui x1, 0x10000 (UART base)
+  0x04100113, // addi x2, x0, 'A'
+  0x00208023, // sb x2, 0(x1)
+  0x04200113, // addi x2, x0, 'B'
+  0x00208023, // sb x2, 0(x1)
+  loop,
+];
+
+describe("Worker virt board", () => {
+  const createVirtBoard = machine.createVirtBoard;
+  const ramSize = 8 * 1024 * 1024;
+  beforeEach(() => {
+    vi.spyOn(machine, "createVirtBoard").mockImplementation((options) =>
+      createVirtBoard({ ...options, ramSize }),
+    );
+  });
+
+  it("boots and resets through the loader with the original images and footprint", () => {
+    const board = createVirtBoard({ ramSize });
+    vi.mocked(machine.createVirtBoard).mockReturnValue(board);
+    const load = vi.spyOn(board, "load");
+    const { host, state, scheduler } = setup();
+    const boot = makeBoot([increment, loop]);
+
+    host.handle(boot);
+    const first = state();
+    expect(first).toMatchObject({ status: "loaded", pc: base, instret: 0, instruction: increment });
+    expect(load).toHaveBeenCalledWith({
+      firmware: {
+        format: "raw",
+        bytes: new Uint8Array(boot.firmware.image),
+        runtimeSize: boot.firmware.runtimeSize,
+      },
+      kernel: new Uint8Array(boot.kernel),
+      initramfs: new Uint8Array(boot.initramfs),
+      bootargs: boot.bootargs,
+    });
+    host.handle({ type: "step", count: 1 });
+    expect(state()).toMatchObject({ status: "paused", pc: base + 4, instret: 1 });
+    host.handle({ type: "run" });
+    host.handle({ type: "reset" });
+    scheduler.tick();
+    expect(state()).toEqual(first);
+    expect(board.hart.instret).toBe(0);
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(load.mock.calls[1]![0]).toBe(load.mock.calls[0]![0]);
+  });
+
+  it("posts one UART batch per slice even between state snapshots", () => {
+    const { host, posted, scheduler } = setup();
+    host.handle(makeBoot(uartProgram));
+    host.handle({ type: "run" });
+    const before = posted.length;
+
+    scheduler.tick();
+    expect(posted.slice(before)).toEqual([{ type: "consoleOutput", bytes: Uint8Array.of(65, 66) }]);
+    scheduler.tick();
+    expect(posted).toHaveLength(before + 1);
+  });
+
+  it("feeds queued UART bytes at slice boundaries and retries bytes that did not fit", () => {
+    const board = createVirtBoard({ ramSize });
+    vi.mocked(machine.createVirtBoard).mockReturnValue(board);
+    // Read UART RBR once on each step to make room after the FIFO fills.
+    const { host, posted, state } = setup();
+    host.handle(
+      makeBoot([
+        0x100000b7, // lui x1, 0x10000
+        0x0000c103, // lbu x2, 0(x1)
+        0x0000c103, // lbu x2, 0(x1)
+      ]),
+    );
+    const push = vi.spyOn(board, "pushInput");
+    const first = Uint8Array.from({ length: 17 }, (_, index) => index + 1);
+    const second = Uint8Array.of(18);
+    const before = posted.length;
+    host.handle({ type: "consoleInput", bytes: first });
+    host.handle({ type: "consoleInput", bytes: second });
+    expect(posted).toHaveLength(before);
+    expect(push).not.toHaveBeenCalled();
+
+    host.handle({ type: "step", count: 2 });
+    expect(push).toHaveBeenCalledExactlyOnceWith(first);
+    expect(state().x[2]).toBe(1);
+    host.handle({ type: "step", count: 1 });
+    expect(push.mock.calls).toEqual([[first], [Uint8Array.of(17)], [second]]);
+    expect(state().x[2]).toBe(2);
+
+    host.handle({ type: "reset" });
+    push.mockClear();
+    host.handle({ type: "step", count: 2 });
+    expect(push).not.toHaveBeenCalled();
+    expect(state().x[2]).toBe(0);
+  });
+
+  it.each(["missing", "crossing the kernel load address"])(
+    "posts a fault for a footprint %s",
+    (footprint) => {
+      const { host, state } = setup();
+      const boot = makeBoot();
+      if (footprint === "missing") Reflect.deleteProperty(boot.firmware, "runtimeSize");
+      else boot.firmware.runtimeSize = 0x40_0001;
+      host.handle(boot);
+      expect(state()).toMatchObject({
+        status: "fault",
+        stopReason: {
+          kind: "fatal",
+          message: "Firmware runtime footprint must fit below the kernel",
+        },
+      });
+    },
+  );
+
+  it("posts a fault when Reset fails and can retry the last boot", () => {
+    const board = createVirtBoard({ ramSize });
+    vi.mocked(machine.createVirtBoard).mockReturnValue(board);
+    const { host, state } = setup();
+    host.handle(makeBoot());
+    vi.spyOn(board, "load").mockImplementationOnce(() => {
+      throw new Error("Reset failed");
+    });
+
+    host.handle({ type: "reset" });
+    expect(state()).toMatchObject({
+      status: "fault",
+      stopReason: { kind: "fatal", message: "Reset failed" },
+    });
+    host.handle({ type: "reset" });
+    expect(state()).toMatchObject({ status: "loaded", stopReason: undefined });
+  });
+
+  it("posts a fault if the UART callback throws during a slice", () => {
+    vi.mocked(machine.createVirtBoard).mockImplementationOnce((options) =>
+      createVirtBoard({
+        ramSize,
+        onTransmit: (byte) => {
+          if (byte === 66) throw new Error("UART transmit failed");
+          options?.onTransmit?.(byte);
+        },
+      }),
+    );
+    const { host, posted, state, scheduler } = setup();
+    host.handle(makeBoot(uartProgram));
+    host.handle({ type: "run" });
+    scheduler.tick();
+
+    expect(posted.at(-2)).toEqual({ type: "consoleOutput", bytes: Uint8Array.of(65) });
+    expect(state()).toMatchObject({
+      status: "fault",
+      stopReason: { kind: "fatal", message: "UART transmit failed" },
+    });
+    expect(scheduler.tasks).toHaveLength(0);
+  });
+
+  it("switches between virt and ELF and resets the selected board", () => {
+    const { host, load, state, scheduler } = setup();
+    load();
+    host.handle({ type: "run" });
+    host.handle(makeBoot([loop]));
+    scheduler.tick();
+    expect(state()).toMatchObject({ status: "loaded", instruction: loop, instret: 0 });
+
+    load();
+    host.handle({ type: "step", count: 1 });
+    host.handle({ type: "reset" });
+    expect(state()).toMatchObject({ status: "loaded", instruction: increment, instret: 0 });
+  });
+
+  it("inspects an Sv32 instruction in RAM and leaves unreadable instructions empty", () => {
+    const board = createVirtBoard({ ramSize });
+    vi.mocked(machine.createVirtBoard).mockReturnValue(board);
+    const { host, state } = setup();
+    const virtualPc = 0xc000_0100;
+    const firmware = [
+      0xc00000b7, // lui x1, 0xc0000
+      0x10008093, // addi x1, x1, 0x100
+      0x34109073, // csrw mepc, x1
+      0x00100093, // addi x1, x0, 1
+      0x00b09093, // slli x1, x1, 11 (MPP=S)
+      0x30009073, // csrw mstatus, x1
+      0x800800b7, // lui x1, 0x80080
+      0x00108093, // addi x1, x1, 1 (Sv32 root at 0x8000_1000)
+      0x18009073, // csrw satp, x1
+      0x30200073, // mret
+    ];
+    const boot = makeBoot(Array<number>(0x800).fill(0));
+    const code = new DataView(boot.firmware.image);
+    firmware.forEach((word, index) => code.setUint32(index * 4, word, true));
+    code.setUint32(0x100, loop, true);
+    const leaf = 0x1000 + (virtualPc >>> 22) * 4;
+    const ramPte = 0x2000_0009; // executable megapage at 0x8000_0000 with A clear
+    code.setUint32(leaf, ramPte, true);
+    code.setUint32(leaf + 4, 0x0400_0009, true); // executable megapage backed by UART MMIO
+    host.handle(boot);
+    host.handle({ type: "step", count: firmware.length });
+    expect(state()).toMatchObject({ status: "paused", pc: virtualPc, instruction: loop });
+    expect(board.readWord(base + leaf)).toBe(ramPte);
+
+    board.hart.pc = 0xc040_0000;
+    host.handle({ type: "pause" });
+    expect(state()).toMatchObject({ status: "paused", pc: 0xc040_0000, instruction: undefined });
+
+    board.hart.pc = virtualPc;
+    vi.spyOn(board, "readWord").mockImplementationOnce(() => {
+      throw new Error("Inspection failed");
+    });
+    host.handle({ type: "pause" });
+    expect(state()).toMatchObject({
+      status: "paused",
+      pc: virtualPc,
+      instruction: undefined,
+      instret: firmware.length,
+      stopReason: { kind: "budget" },
+    });
   });
 });
