@@ -34,6 +34,10 @@ export class PhysicalBus implements Bus {
     region.device.store(address - region.base, size, value);
   }
 
+  checkStoreMapping(address: number, size: AccessSize): void {
+    this.findRegion(address, size, "store", undefined);
+  }
+
   private findRegion(
     address: number,
     size: AccessSize,

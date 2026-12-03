@@ -8,6 +8,21 @@ function device(size: number, value = 0) {
 }
 
 describe("PhysicalBus", () => {
+  it("checks the full store mapping without calling the device", () => {
+    const bus = new PhysicalBus();
+    const mapped = device(6);
+    bus.map(0x1000, mapped);
+
+    expect(() => bus.checkStoreMapping(0x1000, 4)).not.toThrow();
+    for (const address of [0x1004, 0x1008]) {
+      expect(() => bus.checkStoreMapping(address, 4)).toThrow(
+        expect.objectContaining({ address, access: "store" }),
+      );
+    }
+    expect(mapped.load).not.toHaveBeenCalled();
+    expect(mapped.store).not.toHaveBeenCalled();
+  });
+
   it("routes accesses to two devices using relative offsets and preserves arguments", () => {
     const bus = new PhysicalBus();
     const first = device(16, 0xffff_ffff);

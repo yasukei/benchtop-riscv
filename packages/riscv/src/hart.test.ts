@@ -362,6 +362,7 @@ describe("hart control and faults", () => {
         throw new Error("device bug");
       },
       store() {},
+      checkStoreMapping() {},
     });
     expect(() => hart.step()).toThrow("device bug");
   });

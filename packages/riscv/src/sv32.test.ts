@@ -438,6 +438,27 @@ describe("Sv32 traps", () => {
 });
 
 describe("Sv32 word atomics", () => {
+  it("traps when an SC without a reservation translates to an unmapped word", () => {
+    const { hart, bus, pte, enter, guest, expectTrap } = fixture(execute | accessed);
+    pte(dataPte, unmappedPage, valid | read | write | accessed | dirty);
+    enter("S");
+    const retired = hart.instret;
+    hart.x[3] = 99;
+    guest(sc);
+
+    expect(hart.x[3]).toBe(99);
+    expect(hart.instret).toBe(retired);
+    expect(bus.loads).toEqual(
+      [rootPte(code), codePte, rootPte(data), dataPte].map((address) => ({
+        address,
+        size: 4,
+        kind: "page-table",
+      })),
+    );
+    expect(bus.stores).toEqual([]);
+    expectTrap("M", code, 7, data);
+  });
+
   it("uses the physical word for LR/SC reservations and the AMO data access", () => {
     const { hart, pte, wordAt, enter, guest } = fixture();
     const alias = data + 0x1000;

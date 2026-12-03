@@ -484,7 +484,10 @@ export class Hart {
       return old;
     }
     if (op === "sc.w") {
-      if (reserved !== physical) return 1;
+      if (reserved !== physical) {
+        this.checkPhysicalStoreMapping(physical, 4, address);
+        return 1;
+      }
       this.storePhysical(physical, 4, source, address);
       return 0;
     }
@@ -580,6 +583,23 @@ export class Hart {
         size,
         size === 4 ? value >>> 0 : value & (size === 1 ? 0xff : 0xffff),
       );
+    } catch (error) {
+      if (error instanceof BusError) throw new Trap(accessFaultCause.store, virtualAddress);
+      throw error;
+    }
+  }
+
+  private checkPhysicalStoreMapping(
+    address: number,
+    size: AccessSize,
+    virtualAddress: number,
+  ): void {
+    const ram = this.ram;
+    if (ram !== undefined && address >= ram.base && address - ram.base + size <= ram.bytes.length) {
+      return;
+    }
+    try {
+      this.bus.checkStoreMapping(address, size);
     } catch (error) {
       if (error instanceof BusError) throw new Trap(accessFaultCause.store, virtualAddress);
       throw error;

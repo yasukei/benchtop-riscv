@@ -23,6 +23,7 @@ Until 1.0.0, any release may break compatibility.
 
 ### Fixed
 
+- Raise a store access fault when `sc.w` targets unmapped physical memory, even without a reservation.
 - Show unexpected machine Worker errors during Reset as a fault so Reset can be retried.
 - Keep Reset disabled until a program has loaded successfully.
 - Expose register values in their table cells and suppress automatic screen-reader announcements for register and instruction-count updates.

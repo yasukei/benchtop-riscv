@@ -33,6 +33,8 @@ export interface RamWindow {
 export interface Bus {
   load(address: number, size: AccessSize, kind?: BusAccessKind): number;
   store(address: number, size: AccessSize, value: number, kind?: BusAccessKind): void;
+  /** Checks that the full store range is mapped without calling a device. Throws {@link BusError} on failure. */
+  checkStoreMapping(address: number, size: AccessSize): void;
 }
 
 /** Thrown by a {@link Bus} for an access it cannot service. */
