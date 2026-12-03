@@ -147,8 +147,13 @@ export function createWorkerHost(
           break;
         case "reset":
           if (board && lastElf) {
+            try {
+              board.load(lastElf);
+            } catch (error) {
+              recordFault(error);
+              break;
+            }
             generation++;
-            board.load(lastElf);
             status = "loaded";
             stopReason = undefined;
           }
