@@ -25,7 +25,7 @@ in the browser. Bare-metal ELF loading remains available on the test board.
 ### Fixed
 
 - Raise a store access fault when `sc.w` targets unmapped physical memory, even without a reservation.
-- Enable Reset after a program has loaded successfully. Report unexpected Worker errors during Reset and let the user retry.
+- Keep Reset disabled until a program has loaded successfully. Report unexpected Worker errors during Reset and let the user retry.
 - Expose register values in their table cells and suppress automatic screen-reader announcements for register and instruction-count updates.
 - Inspect the current instruction through Sv32 page tables and keep register snapshots available when the instruction cannot be read.
 
