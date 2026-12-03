@@ -15,6 +15,7 @@ Until 1.0.0, any release may break compatibility.
 - Byte-wide ns16550a UART with host console input and output and level-triggered interrupts.
 - RV32 virt device tree generation from the board's memory map, clock ratio, and interrupt wiring.
 - RV32 virt board with QEMU device addresses, OpenSBI boot image loading, and a host UART API.
+- All 42 pinned `rv32ui-v` conformance tests run in U-mode with Sv32 demand paging.
 - Reproducible RV32IMA guest fixtures with OpenSBI, Linux and a BusyBox shell, with corresponding source.
 
 ## [0.2.0] - 2026-12-01

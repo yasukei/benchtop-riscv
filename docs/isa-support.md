@@ -60,10 +60,13 @@ must wait until the guest returns to its caller.
 
 ## Conformance
 
-All tests in the pinned `rv32ui-p`, `rv32um-p`, `rv32ua-p`, `rv32mi-p` and
-`rv32si-p` suites pass on `createTestBoard` in `pnpm test`, including
-`rv32si-p-dirty`. `rv32mi-p-illegal` exercises its S-mode and TVM checks because
-MPP can represent S-mode and MXR is writable.
+All tests in the pinned `rv32ui-p`, `rv32ui-v`, `rv32um-p`, `rv32ua-p`,
+`rv32mi-p` and `rv32si-p` suites pass on `createTestBoard` in `pnpm test`.
+`rv32ui-v` runs the user tests in U-mode with Sv32 demand paging.
+`rv32si-p` includes `rv32si-p-dirty`. `rv32mi-p-illegal` exercises its S-mode
+and TVM checks because MPP can represent S-mode and MXR is writable.
+Coverage excludes all other riscv-tests suites and the signature-based
+riscv-arch-test suite.
 The upstream riscv-tests revision is `3df703cd52d5f0d8224e3c50bf03c6cb70efff98`
 (env revision `6de71edb142be36319e380ce782c3d1830c65d68`); see
 [fixture provenance](../tests/fixtures/riscv-tests/README.md).
