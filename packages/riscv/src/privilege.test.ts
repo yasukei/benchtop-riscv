@@ -36,6 +36,7 @@ describe("machine CSRs", () => {
     ["mie", 0x304, 0xaaa],
     ["mtvec", 0x305, 0xfffffffd],
     ["mcounteren", 0x306, 0x7],
+    ["mstatush", 0x310, 0],
     ["mscratch", 0x340, 0xffffffff],
     ["mepc", 0x341, 0xfffffffc],
     ["mcause", 0x342, 0xffffffff],

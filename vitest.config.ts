@@ -1,4 +1,4 @@
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 // Resolve workspace packages to their TypeScript sources (see the package "exports"), so tests
 // need no prior build. Tests run in Vite's server environment; the other entries are Vite's
@@ -9,6 +9,7 @@ export default defineConfig({
   ssr: { resolve: { conditions } },
   test: {
     include: ["packages/*/src/**/*.test.{ts,tsx}", "tests/**/*.test.ts"],
+    exclude: [...configDefaults.exclude, "tests/boot/**"],
     environment: "node",
     coverage: {
       provider: "v8",

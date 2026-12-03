@@ -158,6 +158,8 @@ export class Csrs {
         return this.mtvec;
       case 0x306:
         return this.mcounteren;
+      case 0x310: // mstatush (RV32)
+        return 0; // Fixed little-endian modes and no high-half status extensions.
       case 0x340:
         return this.mscratch;
       case 0x341:

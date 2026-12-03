@@ -27,10 +27,13 @@ Design decisions are recorded in `docs/adr/` (overview: `docs/architecture.md`).
 - `pnpm build` – build every package
 - `pnpm run:elf <file> [--max-instructions <n>]` – build machine dependencies and run an ELF
   in Node; the default budget is 100,000,000 instruction attempts
+- `pnpm run:virt <image-directory>` – boot the virt board in Node with a Linux guest image set
+  and connect its UART to the terminal. Use `tests/fixtures/linux-rv32` for the pinned guest.
 - `pnpm --filter @benchtop-riscv/web build:pages` – build the web app for GitHub Pages
 - `pnpm typecheck` – check TypeScript in strict mode
 - `pnpm lint` – ESLint, dependency direction (dependency-cruiser), Prettier check
 - `pnpm test` – unit and conformance tests (Vitest)
+- `pnpm test:boot` – separate Node boot and UART shell test for the pinned Linux guest
 - `pnpm test:coverage` – unit and conformance tests with V8 coverage
 - `pnpm test:e2e` – end-to-end tests (Playwright, Chromium) on port 14173 by default.
   Set `E2E_PORT` to override it.
@@ -60,13 +63,15 @@ reuse.
 
 Before finishing, `pnpm typecheck && pnpm lint && pnpm test` must pass.
 
+- Run `pnpm test:boot` to verify the pinned Linux boot and shell round trip. This check runs separately
+  from `pnpm test`.
 - Run `pnpm build` before submitting a PR to check every package's production build, as CI does.
 - UI changes: run `pnpm test:e2e`.
 - Build or base-path changes: run `pnpm test:e2e:pages`.
 - Workflow changes: run `uvx zizmor==1.31.1 .github/`, matching CI's workflow check.
 
-CI runs typecheck, lint, unit/conformance tests with coverage, build and both Playwright suites
-on every PR. Run that full set locally to reproduce CI.
+CI runs typecheck, lint, unit/conformance tests with coverage, the Linux boot test, build and
+both Playwright suites on every PR. Run that full set locally to reproduce CI.
 
 On a fresh clone, install the browser matching the locked Playwright version first:
 `pnpm exec playwright install chromium` (on Linux, add `--with-deps` if system libraries are
