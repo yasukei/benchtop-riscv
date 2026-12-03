@@ -72,6 +72,7 @@ describe("word reservations", () => {
 
     expect(hart.instret).toBe(1);
     expect(hart.x[3]).toBe(1);
+    expect(bus.view.getUint32(0x80, true)).toBe(23);
     expect(bus.loads).toEqual([{ address: bus.base, size: 4 }]);
     expect(bus.stores).toEqual([]);
   });
@@ -154,6 +155,21 @@ describe("word reservations", () => {
 });
 
 describe("atomic instruction traps", () => {
+  it("traps on an unmapped SC without a reservation or a target access", () => {
+    const { hart, bus } = fixture([sc], false);
+    const address = 0x2000;
+    hart.x[1] = address;
+    hart.x[3] = 99;
+    hart.step();
+
+    expect(hart.pc).toBe(0);
+    expect(hart.x[3]).toBe(99);
+    expect(hart.instret).toBe(0);
+    expect(bus.loads).toEqual([{ address: bus.base, size: 4 }]);
+    expect(bus.stores).toEqual([]);
+    expect(readTrapState(hart, bus)).toMatchObject({ mepc: bus.base, mcause: 7, mtval: address });
+  });
+
   it.each([
     ["lr.w", lr, 4],
     ["sc.w", sc, 6],

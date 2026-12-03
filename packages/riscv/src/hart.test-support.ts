@@ -36,6 +36,10 @@ export class FakeBus implements Bus {
     else this.view.setUint32(offset, value, true);
   }
 
+  checkStoreMapping(address: number, size: AccessSize): void {
+    this.check(address, size, "store");
+  }
+
   private check(address: number, size: AccessSize, access: "load" | "store"): void {
     if (address < this.base || address + size > this.base + this.bytes.length) {
       throw new BusError(address, access);
