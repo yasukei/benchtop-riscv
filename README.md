@@ -5,9 +5,10 @@ modes, and finally to booting Linux in the browser. See [the architecture](docs/
 for the milestones and the package layout, and [the ADRs](docs/adr/README.md) for design
 decisions.
 
-Try the latest release at <https://yasukei.github.io/benchtop-riscv/>: load a bare-metal
-RV32I ELF, then run or step it and watch the registers. See the [changelog](CHANGELOG.md)
-for what each release contains.
+Open <https://yasukei.github.io/benchtop-riscv/> and select **Boot Linux**. At the
+BusyBox prompt, try `uname -m`. To run a bare-metal RV32IMA program instead, choose it
+under **ELF file**, then use **Run** or **Step** and watch the registers. See the
+[changelog](CHANGELOG.md) for what each release contains.
 
 ## RV32 Linux guest
 
@@ -51,8 +52,8 @@ Other scripts:
   `coverage/index.html` for the HTML report
 - `pnpm test:e2e` – end-to-end tests (Playwright) for UI changes, on port 14173 by default.
   Set `E2E_PORT` to override it.
-- `pnpm test:e2e:pages` – GitHub Pages smoke tests under `/benchtop-riscv/` on port 14174 by default.
-  Set `E2E_PAGES_PORT` to override it.
+- `pnpm test:e2e:pages` – GitHub Pages preview checks under `/benchtop-riscv/`, including
+  Linux guest checksums, boot and a shell command. Set `E2E_PAGES_PORT` to override the default port 14174.
 
 Both commands accept port numbers from 1 to 65535. By default, they fail if the selected port is in use.
 Set `PW_REUSE_SERVER=1` locally after confirming that the configured URL serves the benchtop-riscv

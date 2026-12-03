@@ -1,20 +1,21 @@
 # Architecture
 
-benchtop-riscv is a browser-based RISC-V emulator. In 0.2.0, users can load and run a
-bare-metal RV32IMA ELF and inspect the hart state in the browser. M3 adds firmware and
-kernel loading and a guest console.
+benchtop-riscv is a browser-based RISC-V emulator. The web app runs bare-metal RV32IMA
+ELFs and exposes the hart state. It also boots the bundled Linux guest through OpenSBI
+and connects the guest console to a browser terminal.
 
-The sections below describe the target design across milestones M0–M3. For details on
-the current release, see [ISA support](isa-support.md) and the [changelog](../CHANGELOG.md).
+The milestone table records the project goals. The sections that follow describe
+the implementation. See [ISA support](isa-support.md) for instruction and device details
+and the [changelog](../CHANGELOG.md) for changes by release.
 
 ## Goals by milestone
 
-| Milestone | Scope                                                                                          | Done when                                                                                                  |
-| --------- | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| M0        | Repository scaffold, ADRs, CI                                                                  | `typecheck`, `lint`, `test`, `build` and e2e pass                                                          |
-| M1        | RV32I, minimal M-mode traps and CSRs, ELF loader, HTIF, test board, CLI runner, minimal web UI | all `rv32ui-p-*` riscv-tests pass                                                                          |
-| M2        | RV32IMA, Zicsr, Zicntr, M/S/U privilege modes, trap delegation, interrupts, CLINT              | `rv32um-p-*`, `rv32ua-p-*`, `rv32mi-p-*`, `rv32si-p-*` except `rv32si-p-dirty` pass                        |
-| M3        | Sv32 MMU, PLIC, UART, device tree, virt board, terminal UI                                     | `rv32si-p-dirty` passes (complete). `rv32ui-v-*` pass and OpenSBI + Linux boots to a shell in the browser. |
+| Milestone | Scope                                                                                          | Done when                                                                              |
+| --------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| M0        | Repository scaffold, ADRs, CI                                                                  | `typecheck`, `lint`, `test`, `build` and e2e pass                                      |
+| M1        | RV32I, minimal M-mode traps and CSRs, ELF loader, HTIF, test board, CLI runner, minimal web UI | all `rv32ui-p-*` riscv-tests pass                                                      |
+| M2        | RV32IMA, Zicsr, Zicntr, M/S/U privilege modes, trap delegation, interrupts, CLINT              | `rv32um-p-*`, `rv32ua-p-*`, `rv32mi-p-*`, `rv32si-p-*` except `rv32si-p-dirty` pass    |
+| M3        | Sv32 MMU, PLIC, UART, device tree, virt board, terminal UI                                     | `rv32si-p-dirty` and `rv32ui-v-*` pass. OpenSBI boots Linux to a shell in the browser. |
 
 Each milestone is tracked by a parent issue with sub-issues.
 
@@ -30,7 +31,7 @@ symbol; any other odd value `v` means test case `v >> 1` failed.
 | `core`    | Bus and device interfaces, stop reasons, UI⇔machine protocol                    | –                                 |
 | `elf`     | ELF32 parsing: program headers, entry point, symbol table                       | `core`                            |
 | `riscv`   | Hart state, decode and execute, CSRs, traps, privilege modes, MMU, disassembler | `core`                            |
-| `devices` | RAM, HTIF, CLINT, PLIC, UART (ns16550a), later virtio                           | `core`                            |
+| `devices` | RAM, HTIF, CLINT, PLIC, UART (ns16550a)                                         | `core`                            |
 | `machine` | Boards (memory map, device wiring, reset state), image loading, device tree     | `core`, `elf`, `riscv`, `devices` |
 | `web`     | React UI; hosts a machine in a Web Worker                                       | all of the above                  |
 
@@ -70,17 +71,19 @@ direction is enforced by dependency-cruiser (`.dependency-cruiser.js`); see
   address for the RAM window or bus access. Page-table changes are visible on the next walk.
 - Synchronous traps are raised by throwing a trap object inside the hart and caught in the execution
   loop. Traps are rare compared to instructions, so this keeps the common path simple.
-- The CLINT drives the hart's pending bits through an interrupt-source interface defined
-  in `core`. M3's PLIC will use the same interface.
+- The CLINT and PLIC drive the hart's pending bits through the interrupt-source
+  interface defined in `core`. The PLIC drives the machine and supervisor external
+  interrupt lines.
 
 ## Boards
 
-- **test board** (M1–M2): Used by riscv-tests and small bare-metal programs. RAM starts
-  at `0x8000_0000`. Optional HTIF uses the ELF's `tohost` symbol. M2 adds a single-hart
-  CLINT at `0x0200_0000` for software and timer interrupts.
-- **virt board** (M3): a memory map compatible with QEMU's `virt` machine (CLINT at
-  `0x0200_0000`, PLIC at `0x0c00_0000`, UART at `0x1000_0000`, RAM at `0x8000_0000`), so that
-  stock OpenSBI and Linux builds work with a generated device tree.
+- The **test board** runs riscv-tests and bare-metal ELFs. RAM starts at `0x8000_0000`,
+  and optional HTIF uses the ELF's `tohost` symbol. The single-hart CLINT at
+  `0x0200_0000` supplies software and timer interrupts.
+- The **virt board** uses QEMU's `virt` addresses for CLINT (`0x0200_0000`), PLIC
+  (`0x0c00_0000`), UART (`0x1000_0000`) and RAM (`0x8000_0000`). It loads
+  OpenSBI, Linux and an optional initramfs, and generates the device tree from the
+  board configuration. The UART connects the guest console to the host.
 
 ## Testing
 

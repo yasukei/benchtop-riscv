@@ -8,24 +8,24 @@ Until 1.0.0, any release may break compatibility.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-03
+
+Milestone 3 boots the bundled RV32IMA Linux guest through OpenSBI to a BusyBox shell
+in the browser. Bare-metal ELF loading remains available on the test board.
+
 ### Added
 
 - Sv32 virtual address translation with hardware A/D updates, page-fault delegation, and MPRV, SUM and MXR permission checks. All six pinned `rv32si-p` conformance tests are enabled.
-- Single-hart SiFive-layout PLIC device with level-triggered inputs and machine and supervisor interrupt contexts.
-- Byte-wide ns16550a UART with host console input and output and level-triggered interrupts.
-- RV32 virt device tree generation from the board's memory map, clock ratio, and interrupt wiring.
-- RV32 virt board with QEMU device addresses, OpenSBI boot image loading, and a host UART API.
+- Single-hart RV32 virt board with QEMU device addresses, OpenSBI boot image loading and a generated device tree. A SiFive-layout PLIC routes external interrupts, and an ns16550a UART connects the guest console to the host.
 - All 42 pinned `rv32ui-v` conformance tests run in U-mode with Sv32 demand paging.
-- Reproducible RV32IMA guest fixtures with OpenSBI, Linux and a BusyBox shell, with corresponding source.
-- Node virt board runner that boots the pinned OpenSBI and Linux images to a BusyBox shell over the UART console.
+- Browser terminal for the bundled Linux guest. The pinned OpenSBI, Linux and BusyBox images are built reproducibly, and GitHub Pages serves their matching source archive.
+- Node virt board runner that boots a supplied image directory and connects the guest UART to the host terminal. Use the pinned fixture directory to boot the same guest as the browser.
 - RV32 `mstatush` CSR (`0x310`) for OpenSBI startup. Reads return zero and writes are ignored.
-- Boot the bundled Linux guest in the browser and use its BusyBox shell in the terminal. GitHub Pages includes the matching source archive.
 
 ### Fixed
 
 - Raise a store access fault when `sc.w` targets unmapped physical memory, even without a reservation.
-- Show unexpected machine Worker errors during Reset as a fault so Reset can be retried.
-- Keep Reset disabled until a program has loaded successfully.
+- Keep Reset disabled until a program has loaded successfully. Report unexpected Worker errors during Reset and let the user retry.
 - Expose register values in their table cells and suppress automatic screen-reader announcements for register and instruction-count updates.
 - Inspect the current instruction through Sv32 page tables and keep register snapshots available when the instruction cannot be read.
 
@@ -71,6 +71,7 @@ riscv-tests pass. The web app is published at <https://yasukei.github.io/benchto
 - Physical address bus and little-endian RAM with a direct-access window for the hart.
 - Web app shell that starts the machine Worker and shows its connection status.
 
-[Unreleased]: https://github.com/yasukei/benchtop-riscv/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/yasukei/benchtop-riscv/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/yasukei/benchtop-riscv/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/yasukei/benchtop-riscv/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/yasukei/benchtop-riscv/releases/tag/v0.1.0

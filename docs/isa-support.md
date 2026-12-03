@@ -40,7 +40,7 @@ reservation fits within one 4 MiB window so RV32 Linux can read it with its earl
 page tables. OpenSBI modifies the DTB in place, and several fixups can each
 extend the blob.
 The default leaves room for their cumulative growth across OpenSBI versions.
-Issue #80 verifies the margin with the pinned firmware.
+The Node boot test exercises the default margin with the pinned firmware.
 
 Loading validates the full layout and prepares all data before replacing guest
 RAM. A successful load or board `reset()` restores the original boot data,
@@ -109,6 +109,7 @@ and zero as the remainder.
 | `mideleg`                                   | `0x303`         | Bits 1 (SSI), 5 (STI) and 9 (SEI) can delegate interrupts to S-mode. Other bits read zero.                                                                                                              |
 | `mie`                                       | `0x304`         | Bits 1 (SSI), 3 (MSI), 5 (STI), 7 (MTI), 9 (SEI) and 11 (MEI) are writable. Other bits read zero.                                                                                                       |
 | `mtvec`                                     | `0x305`         | MODE 0 selects direct entry and MODE 1 selects vectored entry. Writes clear MODE bit 1, mapping 2 to 0 and 3 to 1.                                                                                      |
+| `mcounteren`                                | `0x306`         | Writable CY (0), TM (1) and IR (2) bits gate access to the corresponding Zicntr counters in S- and U-mode.                                                                                              |
 | `mstatush`                                  | `0x310`         | OpenSBI clears high-half status bits during RV32 startup. Reads return zero and writes are ignored because the hart uses fixed little-endian modes and implements no high-half status extensions.       |
 | `mscratch`                                  | `0x340`         | Read/write 32-bit scratch register.                                                                                                                                                                     |
 | `mepc`                                      | `0x341`         | Read/write exception PC; bits 1:0 always read zero (IALIGN=32).                                                                                                                                         |
@@ -120,13 +121,13 @@ and zero as the remainder.
 | `tselect`, `tdata1`–`tdata3`                | `0x7a0`–`0x7a3` | No triggers exist. Reads return zero and writes are ignored.                                                                                                                                            |
 | `mvendorid`, `marchid`, `mimpid`, `mhartid` | `0xf11`–`0xf14` | Read-only; read zero.                                                                                                                                                                                   |
 
-All mutable CSR state resets to zero. Address bits 11:10 determine read-only
-access; any requested write to a read-only CSR traps, even with a zero value.
-All listed CSRs require M-mode. U-mode access and any unknown CSR access raise
-illegal-instruction exceptions, including when CSRRW suppresses its read with
-`rd=x0`. CSRRW/CSRRWI with `rd=x0` suppress architectural read side effects;
-the implemented CSRs have no read side effects. Unsupported probes such as
-`mnstatus` and `tcontrol` always trap.
+All mutable CSR state resets to zero. Address bits 11:10 indicate read-only
+access. Any requested write to a read-only CSR traps, even with a zero value.
+The machine CSRs require M-mode. Accessing one from S- or U-mode raises an
+illegal-instruction exception, as does accessing any unknown CSR. These checks
+apply even when CSRRW or CSRRWI suppresses the read with `rd=x0`. The implemented
+CSRs have no read side effects. Unsupported probes such as `mnstatus` and
+`tcontrol` always trap.
 
 Setting L locks an entry's configuration byte and address register against writes
 until reset. A locked TOR entry also locks the preceding address register when one
@@ -160,10 +161,10 @@ its own increment of that counter.
 
 `cycle`/`cycleh` (`0xc00`/`0xc80`) and `instret`/`instreth`
 (`0xc02`/`0xc82`) are read-only views of the machine counters. M-mode can
-always read them. S-mode requires the corresponding bit in `mcounteren`
-(`0x306`). U-mode requires that bit in both `mcounteren` and `scounteren`.
-Both enable CSRs have writable CY (bit 0), TM (bit 1) and IR (bit 2) fields. A disabled read or a requested write to a read-only view
-raises an illegal-instruction exception.
+always read them. S-mode requires the corresponding bit in `mcounteren`.
+U-mode requires that bit in both `mcounteren` and `scounteren`. A disabled
+read or a requested write to a read-only view raises an illegal-instruction
+exception.
 `time` and `timeh` (`0xc01` and `0xc81`) are the read-only low and high halves of
 the board's unsigned 64-bit `mtime` for the current attempt. They follow the
 same privilege checks using TM. A hart without a time source raises an
@@ -210,7 +211,8 @@ four-byte alignment. The `aq` and `rl` bits have no effect on a single hart.
 
 A successful `lr.w` returns the old word and reserves its physical address, replacing
 any previous reservation. An aligned `sc.w` checks translation and permissions
-before comparing the physical address. It writes 0 to its destination if the store
+before comparing the physical address. An unmapped physical target raises a store
+access fault even without a reservation. It writes 0 to its destination if the store
 succeeds or 1 if the reservation check fails. Every `sc.w` clears the reservation,
 including one that traps. Reset also clears it. Trap entry, `mret` and `sret`
 preserve it.
