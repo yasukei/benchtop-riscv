@@ -17,7 +17,8 @@ Until 1.0.0, any release may break compatibility.
 - RV32 virt board with QEMU device addresses, OpenSBI boot image loading, and a host UART API.
 - All 42 pinned `rv32ui-v` conformance tests run in U-mode with Sv32 demand paging.
 - Reproducible RV32IMA guest fixtures with OpenSBI, Linux and a BusyBox shell, with corresponding source.
-- Node virt board runner with an interactive UART console for OpenSBI, Linux and BusyBox.
+- Node virt board runner that boots the pinned OpenSBI and Linux images to a BusyBox shell over the UART console.
+- RV32 `mstatush` CSR (`0x310`) for OpenSBI startup. Reads return zero and writes are ignored.
 
 ## [0.2.0] - 2026-12-01
 
