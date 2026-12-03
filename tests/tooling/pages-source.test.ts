@@ -25,9 +25,39 @@ afterEach(async () => {
 it("stages the exact archive bytes under the release asset's name", async () => {
   const download = vi.fn(async () => new Response(bytes));
   await stagePagesSource(archive, directory, download);
-  expect(download).toHaveBeenCalledWith(archive.url);
+  expect(download).toHaveBeenCalledWith(archive.url, { signal: expect.any(AbortSignal) });
   expect(await readdir(directory)).toEqual([fileName]);
   expect(await readFile(join(directory, fileName), "utf8")).toBe(bytes);
+});
+
+it("times out while waiting for the archive response", async () => {
+  const download: typeof fetch = async (_, { signal } = {}) =>
+    new Promise<Response>((_, reject) => {
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+
+  await expect(stagePagesSource(archive, directory, download, 25)).rejects.toThrow(
+    `Timed out after 25 ms downloading the Linux corresponding source archive from ${archive.url}`,
+  );
+  expect(await readdir(directory)).toEqual([]);
+});
+
+it("cancels a stalled archive body and removes the temporary download", async () => {
+  const cancel = vi.fn();
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(bytes));
+    },
+    cancel,
+  });
+
+  await expect(
+    stagePagesSource(archive, directory, async () => new Response(body), 25),
+  ).rejects.toThrow(
+    `Timed out after 25 ms downloading the Linux corresponding source archive from ${archive.url}`,
+  );
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(await readdir(directory)).toEqual([]);
 });
 
 it("rejects an archive with the wrong digest without leaving a file", async () => {
