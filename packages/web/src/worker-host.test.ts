@@ -238,6 +238,30 @@ describe("createWorkerHost", () => {
     },
   );
 
+  it("posts a fault and stops queued execution when reset throws", () => {
+    const board = machine.createTestBoard();
+    vi.spyOn(machine, "createTestBoard").mockReturnValue(board);
+    const run = vi.spyOn(board, "run");
+    const { host, posted, load, state, scheduler } = setup();
+    load();
+    host.handle({ type: "run" });
+    vi.spyOn(board, "load").mockImplementationOnce(() => {
+      throw new Error("Device reset failed");
+    });
+
+    const before = posted.length;
+    host.handle({ type: "reset" });
+    expect(posted).toHaveLength(before + 1);
+    expect(state()).toMatchObject({
+      status: "fault",
+      stopReason: { kind: "fatal", message: "Device reset failed" },
+    });
+    expect(scheduler.tasks).toHaveLength(1); // Only the slice queued before Reset remains.
+    scheduler.tick();
+    expect(run).not.toHaveBeenCalled();
+    expect(scheduler.tasks).toHaveLength(0);
+  });
+
   it("reset restores RAM and HTIF so a halted image can run again", () => {
     const { host, load, state, scheduler } = setup();
     load(makeElf({ htif: true, words: [0x800000b7, 0x00100113, 0x1020a023, loop] }));

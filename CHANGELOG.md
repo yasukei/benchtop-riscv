@@ -20,6 +20,10 @@ Until 1.0.0, any release may break compatibility.
 - Node virt board runner that boots the pinned OpenSBI and Linux images to a BusyBox shell over the UART console.
 - RV32 `mstatush` CSR (`0x310`) for OpenSBI startup. Reads return zero and writes are ignored.
 
+### Fixed
+
+- Show unexpected machine Worker errors during Reset as a fault so Reset can be retried.
+
 ## [0.2.0] - 2026-12-01
 
 Milestone 2 adds single-hart RV32IMA with machine, supervisor and user modes. The test

@@ -122,6 +122,40 @@ test("shows a Worker load fault and keeps the previous program name", async ({ p
   await expect(fileName).toHaveText("rv32ui-p-add");
 });
 
+test("shows a Reset fault and allows a retry", async ({ page }) => {
+  await page.route("**/assets/machine.worker-*.js", async (route) => {
+    const response = await route.fetch();
+    // Throw once when the first Reset tries to clear board RAM.
+    const faultInjection = `
+      addEventListener("message", function failReset({ data }) {
+        if (data.type !== "reset") return;
+        removeEventListener("message", failReset);
+        const fill = Uint8Array.prototype.fill;
+        Uint8Array.prototype.fill = function () {
+          Uint8Array.prototype.fill = fill;
+          throw new Error("Device reset failed");
+        };
+      });
+    `;
+    await route.fulfill({ response, body: faultInjection + (await response.text()) });
+  });
+
+  await page.goto("./");
+  const input = page.getByLabel("ELF file", { exact: true });
+  const status = page.getByLabel("Execution status");
+  const reset = page.getByRole("button", { name: "Reset", exact: true });
+  await expect(input).toBeEnabled();
+  await input.setInputFiles(fixture);
+  await expect(status).toHaveText("loaded");
+
+  await reset.click();
+  await expect(status).toHaveText("fault · Device reset failed");
+  await expect(page.getByLabel("Machine status")).toContainText("Ready");
+
+  await reset.click();
+  await expect(status).toHaveText("loaded");
+});
+
 test("pauses a running program and resets it", async ({ page }) => {
   // Derive an endless program from the recorded fixture by replacing its entry
   // instruction with jal zero,0. No generated guest binary is stored in the repo.
