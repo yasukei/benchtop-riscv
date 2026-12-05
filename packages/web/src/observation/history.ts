@@ -1,14 +1,15 @@
-import { defaultObservationMask, observationKinds } from "@benchtop-riscv/core";
+import { defaultObservationMask, ObservationKind, observationKinds } from "@benchtop-riscv/core";
 import type {
   ObservationArming,
   ObservationBatch,
   ObservationDropCounts,
   ObservationEvent,
-  ObservationKind,
 } from "@benchtop-riscv/core";
 import { retentionGroup, retentionGroupCount } from "./retention.js";
 
 const historyPerGroup = 2048;
+// An idle Linux guest can generate enough timer traps to hide a recent user call.
+const trapHistoryCapacity = 16_384;
 
 /** A discontinuity between retained records. An arming change may occur at nextSequence. */
 interface Discontinuity {
@@ -49,7 +50,13 @@ export class ObservationHistory {
   private dropped: Partial<Record<ObservationKind, bigint>> = {};
   private readonly lengths = new Uint32Array(retentionGroupCount);
 
-  constructor(private readonly capacity = historyPerGroup) {}
+  private readonly capacities: readonly number[];
+
+  constructor(capacity?: number) {
+    const capacities = Array<number>(retentionGroupCount).fill(capacity ?? historyPerGroup);
+    capacities[retentionGroup[ObservationKind.TrapEntry]] = capacity ?? trapHistoryCapacity;
+    this.capacities = capacities;
+  }
 
   snapshot(): ObservationHistorySnapshot {
     return {
@@ -137,7 +144,7 @@ export class ObservationHistory {
   }
 
   private trim(): void {
-    if (!this.lengths.some((length) => length > this.capacity)) return;
+    if (!this.lengths.some((length, group) => length > this.capacities[group]!)) return;
     const previous = this.entries;
     this.entries = [];
     for (const entry of previous) {
@@ -146,7 +153,7 @@ export class ObservationHistory {
         continue;
       }
       const group = retentionGroup[entry.kind];
-      if (this.lengths[group]! <= this.capacity) {
+      if (this.lengths[group]! <= this.capacities[group]!) {
         this.entries.push(entry);
         continue;
       }

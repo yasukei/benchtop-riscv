@@ -31,6 +31,8 @@ export interface CpuSnapshot {
   privilege: Privilege;
   waiting: boolean;
   attemptCount: bigint;
+  /** Nominal guest clock rate when the board defines one. */
+  virtualAttemptsPerSecond?: bigint;
   csrs: Record<CpuCsr, number | undefined>;
 }
 

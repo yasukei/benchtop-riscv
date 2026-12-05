@@ -4,8 +4,9 @@ import { describe, expect, it, vi } from "vitest";
 import type { ClientEvent } from "./machine-client.js";
 import type { LinuxBoot } from "./linux-images.js";
 import { fetchLinuxImages } from "./linux-images.js";
+import { formatHex } from "./format.js";
 import { ObservationHistory } from "./observation/history.js";
-import { controlsFor, describeStatus, formatHex, registerRows, Workbench } from "./workbench.js";
+import { controlsFor, describeStatus, registerRows, Workbench } from "./workbench.js";
 
 vi.mock("./linux-images.js", () => ({ fetchLinuxImages: vi.fn() }));
 
