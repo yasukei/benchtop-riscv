@@ -7,12 +7,15 @@ import type {
 } from "@benchtop-riscv/core";
 import { disassemble } from "@benchtop-riscv/riscv";
 import { nextConnection, type Connection } from "./connection.js";
+import { formatHex } from "./format.js";
 import { GuestConsole } from "./guest-console.js";
 import { fetchLinuxImages } from "./linux-images.js";
 import type { ClientEvent, MachineClient } from "./machine-client.js";
 import { csrExplanations, decodeCsr, describeCpu } from "./observation/cpu-state.js";
 
 export type Command = "run" | "pause" | "step" | "reset";
+
+type StateMessage = Extract<MachineToUiMessage, { type: "state" }>;
 
 type Pending =
   | { kind: "reading" | "download" }
@@ -33,10 +36,6 @@ export function controlsFor(
     step: enabled && (status === "loaded" || status === "paused"),
     reset: enabled && hasProgram,
   };
-}
-
-export function formatHex(value: number): string {
-  return `0x${(value >>> 0).toString(16).padStart(8, "0")}`;
 }
 
 const cpuCsrNames = Object.keys(csrExplanations) as CpuCsr[];
@@ -132,7 +131,7 @@ function connectionText(connection: Connection): string {
 /** Owns UI transitions and async file reads; React only renders its cached view. */
 export class Workbench {
   private connection: Connection = { state: "connecting" };
-  private state: MachineState | undefined;
+  private state: StateMessage | undefined;
   private previous: MachineState | undefined;
   private pending: Pending | undefined;
   private program: { kind: "elf"; name: string } | { kind: "linux" } | undefined;
@@ -224,9 +223,7 @@ export class Workbench {
     }
   }
 
-  getObservation() {
-    return this.client.getObservation();
-  }
+  getObservation = () => this.client.getObservation();
 
   setObservationMask(mask: number): number | undefined {
     if (this.connection.state !== "ready") return;
@@ -275,7 +272,7 @@ export class Workbench {
     this.publish();
   }
 
-  private receiveState(state: Extract<MachineToUiMessage, { type: "state" }>): void {
+  private receiveState(state: StateMessage): void {
     this.previous = this.state;
     this.state = state;
     const pending = this.pending;
@@ -333,6 +330,8 @@ export class Workbench {
       ),
       registers: registerRows(state, this.previous),
       cpu: cpuStateView(state?.cpu),
+      observationGeneration: state?.observation.generation ?? 0,
+      virtualAttemptsPerSecond: state?.cpu?.virtualAttemptsPerSecond,
       instruction:
         state && state.status !== "empty"
           ? `${formatHex(state.pc)}: ${state.instruction === undefined ? "unavailable" : `${formatHex(state.instruction)}  ${disassemble(state.instruction, state.pc)}`}`

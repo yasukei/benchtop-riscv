@@ -10,14 +10,26 @@ test("inspects the pinned Linux guest across views on one boot", async ({ page }
   test.setTimeout(bootTimeout + 30_000);
   await page.goto("./");
   const inspector = page.getByRole("region", { name: "Inspector" });
+  const terminal = page.getByRole("region", { name: "Linux terminal" });
+  const input = terminal.getByRole("textbox");
+  const timeline = inspector.getByRole("list", { name: "Timeline entries" });
+  const entries = timeline.getByRole("listitem");
+  const userCalls = entries.filter({
+    has: page.getByText("Environment call from U-mode", { exact: true }),
+  });
+
+  async function echo(word: string) {
+    await input.pressSequentially(`echo ${word}`);
+    await input.press("Enter");
+    await expect(
+      terminal.getByRole("listitem").filter({ hasText: new RegExp(`^${word}$`) }),
+    ).toBeVisible();
+  }
 
   await test.step("Boot Linux to the shell", async () => {
     await page.getByRole("button", { name: "Boot Linux" }).click();
     await expect(
-      page
-        .getByRole("region", { name: "Linux terminal" })
-        .getByRole("listitem")
-        .filter({ hasText: /^benchtop-riscv:#\s*$/ }),
+      terminal.getByRole("listitem").filter({ hasText: /^benchtop-riscv:#\s*$/ }),
     ).toHaveText("benchtop-riscv:#", { timeout: bootTimeout });
   });
 
@@ -34,6 +46,65 @@ test("inspects the pinned Linux guest across views on one boot", async ({ page }
     await expect(satp.getByRole("code")).toHaveText(/^0x[0-9a-f]{8}$/);
     await expect(satp).toContainText("Sv32");
   });
+
+  await test.step("Find a command's user trap and return after opening the timeline", async () => {
+    const before = BigInt(
+      await inspector
+        .getByText("Instruction attempts", { exact: true })
+        .locator("..")
+        .getByRole("code")
+        .innerText(),
+    );
+    await echo("timeline-ready");
+    await inspector.getByText("Trap and interrupt timeline", { exact: true }).click();
+    await inspector.getByLabel("Privilege before or after").selectOption({ label: "U-mode" });
+    await expect
+      .poll(async () => {
+        const rows = await entries.allTextContents();
+        const trap = rows.findIndex((row) => {
+          const attempt = row.match(/(\d+) attempts/)?.[1];
+          return (
+            attempt !== undefined &&
+            BigInt(attempt) >= before &&
+            row.includes("Environment call from U-mode") &&
+            row.includes("U-mode → S-mode")
+          );
+        });
+        return (
+          trap !== -1 && rows.slice(trap + 1).some((row) => /^sret.*S-mode → U-mode/.test(row))
+        );
+      })
+      .toBe(true);
+    await expect(userCalls.last()).toContainText(/attempts · \d+\.\d{8} s/);
+    await expect
+      .poll(() =>
+        timeline.evaluate((list) => list.scrollHeight - list.clientHeight - list.scrollTop),
+      )
+      .toBeLessThanOrEqual(2);
+    await expect
+      .poll(() =>
+        userCalls.last().evaluate((row) => {
+          const list = row.parentElement!.getBoundingClientRect();
+          const { top, bottom } = row.getBoundingClientRect();
+          return top < list.bottom && bottom > list.top;
+        }),
+      )
+      .toBe(true);
+  });
+
+  await test.step("Freeze the timeline while the guest runs another command", async () => {
+    await inspector.getByLabel("Event kind").selectOption({ label: "Exception" });
+    await inspector.getByRole("button", { name: "Pause timeline" }).click();
+    const frozen = await entries.allTextContents();
+    expect(frozen.length).toBeGreaterThan(0);
+    await echo("timeline-paused");
+    await expect(page.getByLabel("Execution status")).toHaveText("running");
+    const resume = inspector.getByRole("button", { name: "Resume timeline" });
+    await expect(resume).toBeVisible();
+    expect(await entries.allTextContents()).toEqual(frozen);
+    await resume.click();
+    await expect.poll(() => entries.allTextContents()).not.toEqual(frozen);
+  });
 });
 
 test("inspects machine mode on the bare-metal board", async ({ page }) => {
@@ -46,4 +117,17 @@ test("inspects machine mode on the bare-metal board", async ({ page }) => {
   await expect(inspector.getByText("M-mode", { exact: true })).toBeVisible();
   await expect(inspector.getByText("Software layer", { exact: true })).toHaveCount(0);
   await expect(inspector.getByRole("rowheader")).toHaveCount(14);
+
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await expect(page.getByLabel("Execution status")).toHaveText("halted · exit code 0 (pass)");
+  await inspector.getByText("Trap and interrupt timeline", { exact: true }).click();
+  await inspector.getByLabel("Event kind").selectOption({ label: "Address-space switch" });
+  const entries = inspector.getByRole("list", { name: "Timeline entries" }).getByRole("listitem");
+  await expect(entries.first()).toContainText("satp write");
+  await expect(entries.first()).toContainText("M-mode → M-mode");
+  await expect(entries.first()).toContainText(/\d+ attempts/);
+  await expect(entries.first()).not.toContainText(/\d+\.\d+ s/);
+  await expect(entries.first()).toContainText("0x00000000 → 0x00000000");
+  await page.getByRole("button", { name: "Reset", exact: true }).click();
+  await expect(inspector.getByText("No events recorded.")).toBeVisible();
 });

@@ -187,3 +187,51 @@ td {
     font-size: 0.875rem;
   }
 }
+
+.trap-timeline {
+  margin-bottom: 16px;
+}
+.timeline-controls,
+.timeline-entry-heading,
+.timeline-entry-meta {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+.timeline-controls {
+  align-items: end;
+  margin-block: 12px;
+}
+.timeline-controls label {
+  display: grid;
+  gap: 4px;
+}
+.timeline-controls select {
+  max-width: 100%;
+  padding: 8px;
+  font: inherit;
+}
+.timeline-controls p,
+.timeline-entries p {
+  margin: 4px 0 0;
+}
+.timeline-entries {
+  max-height: 32rem;
+  overflow: auto;
+  padding-inline: 0 8px;
+  list-style: none;
+}
+.timeline-entries li {
+  padding-block: 8px;
+  border-top: 1px solid #7d8da3;
+  overflow-wrap: anywhere;
+}
+.timeline-gap {
+  font-size: 0.875rem;
+  font-style: italic;
+}
+.timeline-entry-meta {
+  margin-top: 4px;
+  font-size: 0.875rem;
+}

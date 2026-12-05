@@ -139,3 +139,57 @@ it("coalesces repeated arming changes before any event and rejects stale batches
     dropped: {},
   });
 });
+
+it("keeps a larger shared history for trap entries and returns", () => {
+  const history = new ObservationHistory();
+  const { TrapEntry, TrapReturn } = ObservationKind;
+  const entry = (sequence: bigint): ObservationEvent => ({
+    kind: TrapEntry,
+    sequence,
+    attempt: sequence,
+    interrupt: false,
+    cause: 8,
+    previousPrivilege: 0,
+    privilege: 1,
+    epc: 0,
+    tval: 0,
+    satp: 0,
+    sscratch: 0,
+  });
+  const trapReturn = (sequence: bigint): ObservationEvent => ({
+    kind: TrapReturn,
+    sequence,
+    attempt: sequence,
+    instruction: "sret",
+    previousPrivilege: 1,
+    privilege: 0,
+    pc: 4,
+    satp: 0,
+    sscratch: 0,
+    a0: 0,
+    a1: 0,
+  });
+
+  const entries = [entry(0n), trapReturn(1n), satp(2n)];
+  for (let i = 0; i < 8192; i++) {
+    const sequence = BigInt(entries.length);
+    entries.push(entry(sequence), trapReturn(sequence + 1n));
+  }
+  for (let i = 0; i < 2048; i++) entries.push(satp(BigInt(entries.length)));
+
+  history.accept(batch(BigInt(entries.length), entries));
+  const snapshot = history.snapshot();
+  const retained = snapshot.entries.filter((record) => record.kind !== "discontinuity");
+  expect(retained.filter(({ kind }) => kind === TrapEntry || kind === TrapReturn)).toHaveLength(
+    16384,
+  );
+  expect(retained.filter(({ kind }) => kind === SatpWrite)).toHaveLength(2048);
+  expect(retained.slice(0, 2)).toEqual([entry(3n), trapReturn(4n)]);
+  expect(snapshot.entries[0]).toMatchObject({
+    kind: "discontinuity",
+    firstSequence: 0n,
+    nextSequence: 3n,
+    trimmedMask: (1 << TrapEntry) | (1 << TrapReturn) | satpMask,
+  });
+  expect(snapshot.dropped).toEqual({});
+});

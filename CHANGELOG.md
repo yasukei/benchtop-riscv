@@ -10,6 +10,7 @@ Until 1.0.0, any release may break compatibility.
 
 ### Added
 
+- Inspector timeline for traps, interrupts, trap returns, `satp` writes and `wfi` events, with explanations, filters and a pause control.
 - CPU state inspector beside the registers, with privilege mode, Linux guest layer, idle state and decoded control and status registers.
 - Bounded Worker observation batches and browser history for traps, `satp` writes and `wfi` events, with positioned gaps for dropped records.
 - Optional hart observation callbacks for traps, trap returns, `satp` writes and `wfi` wait and wake.
