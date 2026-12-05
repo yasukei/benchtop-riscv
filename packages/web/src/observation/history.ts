@@ -1,0 +1,164 @@
+import { defaultObservationMask, observationKinds } from "@benchtop-riscv/core";
+import type {
+  ObservationArming,
+  ObservationBatch,
+  ObservationDropCounts,
+  ObservationEvent,
+  ObservationKind,
+} from "@benchtop-riscv/core";
+import { retentionGroup, retentionGroupCount } from "./retention.js";
+
+const historyPerGroup = 2048;
+
+/** A discontinuity between retained records. An arming change may occur at nextSequence. */
+interface Discontinuity {
+  readonly kind: "discontinuity";
+  readonly firstSequence: bigint;
+  readonly nextSequence: bigint;
+  readonly dropped: ObservationDropCounts;
+  readonly trimmedMask: number;
+  readonly changedMask: number;
+}
+
+type HistoryEntry = ObservationEvent | Discontinuity;
+
+export interface ObservationHistorySnapshot {
+  readonly generation: number;
+  readonly mask: number;
+  readonly nextSequence: bigint;
+  readonly entries: readonly HistoryEntry[];
+  /** Total Worker recorder drops in this generation. */
+  readonly dropped: ObservationDropCounts;
+}
+
+function addDrops(
+  destination: Partial<Record<ObservationKind, bigint>>,
+  source: ObservationDropCounts,
+): void {
+  for (const kind of observationKinds) {
+    const count = source[kind];
+    if (count !== undefined) destination[kind] = (destination[kind] ?? 0n) + count;
+  }
+}
+
+export class ObservationHistory {
+  private generation = 0;
+  private mask = defaultObservationMask;
+  private nextSequence = 0n;
+  private entries: HistoryEntry[] = [];
+  private dropped: Partial<Record<ObservationKind, bigint>> = {};
+  private readonly lengths = new Uint32Array(retentionGroupCount);
+
+  constructor(private readonly capacity = historyPerGroup) {}
+
+  snapshot(): ObservationHistorySnapshot {
+    return {
+      generation: this.generation,
+      mask: this.mask,
+      nextSequence: this.nextSequence,
+      entries: [...this.entries],
+      dropped: { ...this.dropped },
+    };
+  }
+
+  /** Returns false for stale state messages. Messages from one Worker arrive in order. */
+  accept(batch: ObservationBatch, arming?: ObservationArming): boolean {
+    if (batch.generation < this.generation) return false;
+    if (batch.generation > this.generation) {
+      this.generation = batch.generation;
+      this.nextSequence = 0n;
+      this.entries = [];
+      this.dropped = {};
+      this.lengths.fill(0);
+    }
+    const first = batch.entries[0];
+    const start = first?.kind === "gap" ? first.firstSequence : first?.sequence;
+    if (
+      batch.nextSequence < this.nextSequence ||
+      (start !== undefined && start < this.nextSequence)
+    ) {
+      return false;
+    }
+
+    for (const entry of batch.entries) {
+      if (entry.kind === "gap") {
+        this.appendDiscontinuity({
+          kind: "discontinuity",
+          firstSequence: entry.firstSequence,
+          nextSequence: entry.lastSequence + 1n,
+          dropped: entry.dropped,
+          trimmedMask: 0,
+          changedMask: 0,
+        });
+      } else {
+        this.entries.push(entry);
+        const group = retentionGroup[entry.kind];
+        this.lengths[group] = this.lengths[group]! + 1;
+      }
+    }
+    addDrops(this.dropped, batch.dropped);
+    this.nextSequence = batch.nextSequence;
+
+    if (arming) {
+      this.mask = arming.mask;
+      if (arming.changedMask) {
+        this.appendDiscontinuity({
+          kind: "discontinuity",
+          firstSequence: arming.sequence,
+          nextSequence: arming.sequence,
+          dropped: {},
+          trimmedMask: 0,
+          changedMask: arming.changedMask,
+        });
+      }
+    }
+    this.trim();
+    return true;
+  }
+
+  private appendDiscontinuity(entry: Discontinuity): void {
+    const previous = this.entries.at(-1);
+    if (previous?.kind !== "discontinuity") {
+      this.entries.push(entry);
+      return;
+    }
+    // With no retained record between these positions, one interval preserves the
+    // ordering that a decoder can use, including disarm/rearm of the same kind.
+    const dropped = { ...previous.dropped };
+    addDrops(dropped, entry.dropped);
+    this.entries[this.entries.length - 1] = {
+      kind: "discontinuity",
+      firstSequence: previous.firstSequence,
+      nextSequence: entry.nextSequence,
+      dropped,
+      trimmedMask: previous.trimmedMask | entry.trimmedMask,
+      changedMask: previous.changedMask | entry.changedMask,
+    };
+  }
+
+  private trim(): void {
+    if (!this.lengths.some((length) => length > this.capacity)) return;
+    const previous = this.entries;
+    this.entries = [];
+    for (const entry of previous) {
+      if (entry.kind === "discontinuity") {
+        this.appendDiscontinuity(entry);
+        continue;
+      }
+      const group = retentionGroup[entry.kind];
+      if (this.lengths[group]! <= this.capacity) {
+        this.entries.push(entry);
+        continue;
+      }
+      this.lengths[group] = this.lengths[group]! - 1;
+      this.appendDiscontinuity({
+        kind: "discontinuity",
+        firstSequence: entry.sequence,
+        nextSequence: entry.sequence + 1n,
+        dropped: {},
+        trimmedMask: 1 << entry.kind,
+        changedMask: 0,
+      });
+    }
+  }
+}

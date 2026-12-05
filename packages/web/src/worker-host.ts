@@ -1,6 +1,7 @@
 import type {
   MachineStatus,
   MachineToUiMessage,
+  ObservationArming,
   StopReason,
   UiToMachineMessage,
 } from "@benchtop-riscv/core";
@@ -8,6 +9,8 @@ import { ElfError, parseElf } from "@benchtop-riscv/elf";
 import type { ElfFile } from "@benchtop-riscv/elf";
 import { createTestBoard, createVirtBoard, LoadError } from "@benchtop-riscv/machine";
 import type { TestBoard, VirtBoard, VirtBootImages } from "@benchtop-riscv/machine";
+
+import { ObservationRecorder } from "./observation/recorder.js";
 
 type LoadedProgram =
   | { kind: "test"; board: TestBoard; elf: ElfFile }
@@ -52,7 +55,9 @@ export function createWorkerHost(
   const output: number[] = [];
   let status: MachineStatus = "empty";
   let stopReason: StopReason | undefined;
+  let sliceToken = 0;
   let generation = 0;
+  const recorder = new ObservationRecorder();
   let lastStateAt = -Infinity;
   let anchor = { time: 0, attempt: 0n };
   let sleep: Sleep | undefined;
@@ -74,7 +79,7 @@ export function createWorkerHost(
     }
   }
 
-  function postState(requestId?: number): void {
+  function postState(requestId?: number, observationArming?: ObservationArming): void {
     const board = program?.board;
     const hart = board?.hart;
     post({
@@ -86,6 +91,8 @@ export function createWorkerHost(
       instret: hart?.instret ?? 0,
       instruction: board ? inspectInstruction(board) : undefined,
       stopReason,
+      observation: recorder.drain(generation),
+      ...(observationArming === undefined ? {} : { observationArming }),
     });
     lastStateAt = scheduler.now();
   }
@@ -98,7 +105,7 @@ export function createWorkerHost(
           ? error
           : "Unexpected machine error";
     cancelSleep();
-    generation++;
+    sliceToken++;
     status = "fault";
     stopReason = { kind: "fatal", message };
   }
@@ -108,7 +115,9 @@ export function createWorkerHost(
     input.length = 0;
     tryInput = false;
     output.length = 0;
+    sliceToken++;
     generation++;
+    recorder.clear();
     status = "loaded";
     stopReason = undefined;
   }
@@ -266,10 +275,10 @@ export function createWorkerHost(
   }
 
   function scheduleSlice(): void {
-    const token = generation;
+    const token = sliceToken;
     scheduler.schedule(() => {
       // Ignore invalidated slices even if another run command has started execution.
-      if (token === generation && status === "running") runSlice();
+      if (token === sliceToken && status === "running") runSlice();
     });
   }
 
@@ -282,7 +291,10 @@ export function createWorkerHost(
         case "load": {
           try {
             const elf = parseElf(new Uint8Array(message.image));
-            const target = program?.kind === "test" ? program.board : createTestBoard();
+            const target =
+              program?.kind === "test"
+                ? program.board
+                : createTestBoard({ observer: recorder.observer });
             // The board validates before changing RAM, preserving a running
             // program and its reset image when a replacement is rejected.
             target.load(elf);
@@ -318,7 +330,10 @@ export function createWorkerHost(
             const target =
               program?.kind === "virt"
                 ? program.board
-                : createVirtBoard({ onTransmit: (byte) => output.push(byte) });
+                : createVirtBoard({
+                    onTransmit: (byte) => output.push(byte),
+                    observer: recorder.observer,
+                  });
             target.load(images);
             program = { kind: "virt", board: target, images };
             markLoaded();
@@ -350,7 +365,7 @@ export function createWorkerHost(
         case "pause":
           if (status === "running") {
             synchronizeWaitingGuest();
-            generation++;
+            sliceToken++;
             if (status === "running") status = "paused";
           }
           break;
@@ -364,6 +379,9 @@ export function createWorkerHost(
             execute(message.count);
           }
           break;
+        case "setObservationMask":
+          postState(message.requestId, recorder.setMask(message.mask));
+          return;
         case "reset":
           if (program) {
             try {

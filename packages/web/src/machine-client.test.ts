@@ -1,3 +1,4 @@
+import { ObservationKind } from "@benchtop-riscv/core";
 import type { MachineToUiMessage, UiToMachineMessage } from "@benchtop-riscv/core";
 import { describe, expect, it } from "vitest";
 import { MachineClient, type ClientEvent, type MachineWorker } from "./machine-client.js";
@@ -66,6 +67,7 @@ describe("MachineClient", () => {
     const messages: MachineToUiMessage[] = [
       {
         type: "state",
+        observation: { generation: 1, entries: [], dropped: {}, nextSequence: 0n },
         requestId: 4,
         status: "paused",
         pc: 0x8000_0004,
@@ -165,4 +167,60 @@ describe("MachineClient", () => {
     expect(worker.terminated).toBe(true);
     expect([...worker.listeners.values()].every((set) => set.size === 0)).toBe(true);
   });
+});
+
+it("collects events without subscribers and clears them only on a new machine generation", () => {
+  const worker = new FakeWorker();
+  const client = new MachineClient(worker);
+  const state = {
+    type: "state",
+    status: "paused",
+    pc: 0x8000_0004,
+    x: Array<number>(32).fill(0),
+    instret: 1,
+    instruction: undefined,
+    stopReason: { kind: "budget" },
+  } as const;
+  const satp = {
+    kind: ObservationKind.SatpWrite,
+    sequence: 0n,
+    attempt: 0n,
+    privilege: 3,
+    oldValue: 0,
+    newValue: 0,
+  } as const;
+  const gap = {
+    kind: "gap",
+    firstSequence: 1n,
+    lastSequence: 1n,
+    dropped: { [ObservationKind.WfiWake]: 1n },
+  } as const;
+  const observation = {
+    generation: 1,
+    entries: [satp, gap],
+    dropped: gap.dropped,
+    nextSequence: 2n,
+  };
+  worker.dispatch("message", { ...state, observation });
+  expect(client.getObservation()).toMatchObject({
+    generation: 1,
+    entries: [satp, { kind: "discontinuity", dropped: gap.dropped }],
+    dropped: gap.dropped,
+  });
+
+  const events: ClientEvent[] = [];
+  client.subscribe((event) => events.push(event));
+  worker.dispatch("message", {
+    ...state,
+    observation: { ...observation, entries: [], dropped: {} },
+  });
+  expect(client.getObservation().dropped).toEqual(gap.dropped);
+  worker.dispatch("message", {
+    ...state,
+    status: "loaded",
+    observation: { generation: 2, entries: [], dropped: {}, nextSequence: 0n },
+  });
+  worker.dispatch("message", { ...state, observation });
+  expect(events).toHaveLength(2);
+  expect(client.getObservation()).toMatchObject({ generation: 2, entries: [], dropped: {} });
 });

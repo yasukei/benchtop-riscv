@@ -10,6 +10,7 @@ Until 1.0.0, any release may break compatibility.
 
 ### Added
 
+- Bounded Worker observation batches and browser history for traps, `satp` writes and `wfi` events, with positioned gaps for dropped records.
 - Optional hart observation callbacks for traps, trap returns, `satp` writes and `wfi` wait and wake.
 - Read-only hart inspection for privilege, CSRs, instruction attempts and guest virtual memory.
 

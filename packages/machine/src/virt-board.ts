@@ -1,4 +1,4 @@
-import type { StopReason } from "@benchtop-riscv/core";
+import type { HartObserver, StopReason } from "@benchtop-riscv/core";
 import { Clint, PhysicalBus, Plic, Ram, Uart } from "@benchtop-riscv/devices";
 import { parseElf } from "@benchtop-riscv/elf";
 import { Hart } from "@benchtop-riscv/riscv";
@@ -16,6 +16,7 @@ const uartInterruptSource = 10;
 export interface VirtBoardOptions {
   readonly ramSize?: number;
   readonly dtbGrowthMargin?: number;
+  readonly observer?: HartObserver;
   /** Runs during UART MMIO. May queue input, but may not load, reset or run the board. */
   readonly onTransmit?: (byte: number) => void;
 }
@@ -173,6 +174,7 @@ class VirtBoardImpl implements VirtBoard {
     const bus = new PhysicalBus();
     bus.map(this.ram.base, this.ram);
     this.hart = new Hart(bus, this.ram);
+    this.hart.connectObserver(options.observer);
     this.clint = new Clint(
       0x0200_0000,
       attemptsPerTick,
