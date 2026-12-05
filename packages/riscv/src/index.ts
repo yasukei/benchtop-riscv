@@ -22,4 +22,4 @@ export {
   immJ,
 } from "./fields.js";
 export { Hart } from "./hart.js";
-export type { Privilege } from "./hart.js";
+export type { HartObserver, Privilege, TrapReturnInstruction } from "@benchtop-riscv/core";
