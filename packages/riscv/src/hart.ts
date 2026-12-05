@@ -2,10 +2,13 @@ import { BusError, MachineInterrupt, SupervisorInterrupt } from "@benchtop-riscv
 import type {
   AccessSize,
   Bus,
+  HartObserver,
   InterruptSource,
+  Privilege,
   RamWindow,
   StopReason,
   TimeSource,
+  TrapReturnInstruction,
 } from "@benchtop-riscv/core";
 import * as f from "./fields.js";
 import { atomicResult, decodeAtomicOp } from "./atomic.js";
@@ -38,9 +41,6 @@ const interruptPriority = [
   SupervisorInterrupt.SSIP,
   SupervisorInterrupt.STIP,
 ] as const;
-
-/** The architectural U, S and M privilege encodings. */
-export type Privilege = 0 | 1 | 3;
 
 interface ConnectedInterruptSource {
   readonly onDeadline: () => void;
@@ -91,6 +91,7 @@ export class Hart {
   private reservation: number | undefined;
   private readonly csrs = new Csrs();
   private timeSource: TimeSource | undefined;
+  private observer: HartObserver | undefined;
   private readonly interruptSources: ConnectedInterruptSource[] = [];
   private waitingForInterrupt = false;
   // Keep the per-attempt increment and comparison in exact number arithmetic.
@@ -128,6 +129,11 @@ export class Hart {
   /** Connect the board clock for the read-only time and timeh CSRs. */
   connectTimeSource(source: TimeSource): void {
     this.timeSource = source;
+  }
+
+  /** Replace the observer, or disconnect it with undefined. Reset keeps this connection. */
+  connectObserver(observer: HartObserver | undefined): void {
+    this.observer = observer;
   }
 
   get privilege(): Privilege {
@@ -350,6 +356,16 @@ export class Hart {
     if (this.waitingForInterrupt && this.locallyEnabledInterrupts() !== 0) {
       this.waitingForInterrupt = false;
       this.updateInterruptCheck();
+      try {
+        this.observer?.onWfiWake?.(
+          this.attemptEpoch,
+          this.attemptOffset,
+          this.currentPrivilege,
+          this.pc,
+        );
+      } catch {
+        // Continue to interrupt delivery or fetch on this attempt.
+      }
     }
     const pending = this.pendingInterrupts();
     if (pending !== 0) {
@@ -546,24 +562,21 @@ export class Hart {
           const cleared = machineTrapStatusMask | (this.currentPrivilege === 3 ? 0 : mstatusMprv);
           this.csrs.mstatus = (status & ~cleared) | ((status & mstatusMpie) >>> 4) | mstatusMpie;
           this.updateInterruptCheck();
-          next = this.csrs.mepc;
-          break;
+          return this.retireTrapReturn("mret", 3, this.csrs.mepc);
         }
         if (word === 0x10200073 && this.canExecuteSupervisor(mstatusTsr)) {
           const status = this.csrs.mstatus;
+          const previousPrivilege = this.currentPrivilege;
           this.currentPrivilege = (status & mstatusSpp) !== 0 ? 1 : 0;
           this.csrs.mstatus =
             (status & ~(supervisorTrapStatusMask | mstatusMprv)) |
             ((status & mstatusSpie) >>> 4) |
             mstatusSpie;
           this.updateInterruptCheck();
-          next = this.csrs.sepc;
-          break;
+          return this.retireTrapReturn("sret", previousPrivilege, this.csrs.sepc);
         }
         if (word === 0x10500073 && this.canExecuteSupervisor(mstatusTw)) {
-          this.waitingForInterrupt = this.locallyEnabledInterrupts() === 0;
-          this.updateInterruptCheck();
-          break;
+          return this.retireWfi(next);
         }
         // The walker keeps no cached translations to invalidate.
         if (f.isSfenceVma(word) && this.canExecuteSupervisor(mstatusTvm)) break;
@@ -577,6 +590,56 @@ export class Hart {
     this.pc = next;
     this.instret++;
     this.csrs.countRetirement();
+  }
+
+  // WFI and trap returns already have aligned targets. Commit retirement
+  // here before publishing either event.
+  private retireSystemInstruction(next: number): void {
+    this.pc = next;
+    this.instret++;
+    this.csrs.countRetirement();
+  }
+
+  private retireWfi(next: number): void {
+    this.waitingForInterrupt = this.locallyEnabledInterrupts() === 0;
+    this.updateInterruptCheck();
+    this.retireSystemInstruction(next);
+    if (this.waitingForInterrupt) {
+      try {
+        this.observer?.onWfiWait?.(
+          this.attemptEpoch,
+          this.attemptOffset,
+          this.currentPrivilege,
+          this.pc,
+        );
+      } catch {
+        // Keep the hart waiting after a failed observation.
+      }
+    }
+  }
+
+  private retireTrapReturn(
+    instruction: TrapReturnInstruction,
+    previousPrivilege: Privilege,
+    pc: number,
+  ): void {
+    this.retireSystemInstruction(pc);
+    try {
+      this.observer?.onTrapReturn?.(
+        this.attemptEpoch,
+        this.attemptOffset,
+        instruction,
+        previousPrivilege,
+        this.currentPrivilege,
+        this.pc,
+        this.csrs.satp,
+        this.csrs.sscratch,
+        this.x[10]! >>> 0,
+        this.x[11]! >>> 0,
+      );
+    } catch {
+      // Keep the committed trap return and finish the attempt.
+    }
   }
 
   private executeAtomic(word: number, address: number, source: number): number {
@@ -761,6 +824,19 @@ export class Hart {
         operation === 1 ? value : operation === 2 ? writeBase | value : writeBase & ~value,
       );
       switch (address) {
+        case 0x180: // satp
+          try {
+            this.observer?.onSatpWrite?.(
+              this.attemptEpoch,
+              this.attemptOffset,
+              this.currentPrivilege,
+              old,
+              this.csrs.satp,
+            );
+          } catch {
+            // Finish the CSR instruction, including register writeback.
+          }
+          break;
         case 0x100: // sstatus
         case 0x104: // sie
         case 0x144: // sip
@@ -781,15 +857,16 @@ export class Hart {
     const epc = (this.pc & ~3) >>> 0;
     const trapCause = interrupt ? 0x8000_0000 + cause : cause;
     const status = csrs.mstatus;
+    const previousPrivilege = this.currentPrivilege;
     let vector: number;
-    if (this.currentPrivilege !== 3 && (delegation & (1 << cause)) !== 0) {
+    if (previousPrivilege !== 3 && (delegation & (1 << cause)) !== 0) {
       csrs.sepc = epc;
       csrs.scause = trapCause;
       csrs.stval = value >>> 0;
       csrs.mstatus =
         (status & ~supervisorTrapStatusMask) |
         ((status & mstatusSie) << 4) |
-        (this.currentPrivilege << 8);
+        (previousPrivilege << 8);
       this.currentPrivilege = 1;
       vector = csrs.stvec;
     } else {
@@ -799,13 +876,55 @@ export class Hart {
       csrs.mstatus =
         (status & ~machineTrapStatusMask) |
         ((status & mstatusMie) << 4) |
-        (this.currentPrivilege << 11);
+        (previousPrivilege << 11);
       this.currentPrivilege = 3;
       vector = csrs.mtvec;
     }
     const offset = interrupt && (vector & 1) !== 0 ? 4 * cause : 0;
     this.pc = ((vector & ~3) + offset) >>> 0;
     this.updateInterruptCheck();
+
+    try {
+      const observer = this.observer;
+      if (observer?.onTrapEntry === undefined) return;
+      if (!interrupt && cause === 8 + previousPrivilege) {
+        observer.onTrapEntry(
+          this.attemptEpoch,
+          this.attemptOffset,
+          interrupt,
+          cause,
+          value >>> 0,
+          epc,
+          previousPrivilege,
+          this.currentPrivilege,
+          csrs.satp,
+          csrs.sscratch,
+          this.x[10]! >>> 0,
+          this.x[11]! >>> 0,
+          this.x[12]! >>> 0,
+          this.x[13]! >>> 0,
+          this.x[14]! >>> 0,
+          this.x[15]! >>> 0,
+          this.x[16]! >>> 0,
+          this.x[17]! >>> 0,
+        );
+      } else {
+        observer.onTrapEntry(
+          this.attemptEpoch,
+          this.attemptOffset,
+          interrupt,
+          cause,
+          value >>> 0,
+          epc,
+          previousPrivilege,
+          this.currentPrivilege,
+          csrs.satp,
+          csrs.sscratch,
+        );
+      }
+    } catch {
+      // Keep the committed trap entry and finish the attempt.
+    }
   }
 
   private illegal(word: number): never {
