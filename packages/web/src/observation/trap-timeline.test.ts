@@ -1,4 +1,4 @@
-import { ObservationKind } from "@benchtop-riscv/core";
+import { defaultObservationMask, ObservationKind } from "@benchtop-riscv/core";
 import type { ObservationEvent } from "@benchtop-riscv/core";
 import { describe, expect, it } from "vitest";
 import { ObservationHistory } from "./history.js";
@@ -136,6 +136,56 @@ describe("timelinePage", () => {
     expect(sequences({ kind: "interrupt", privilege: 0 })).toEqual([]);
     expect(sequences({ kind: "interrupt", privilege: 3 })).toEqual(["6"]);
     expect(sequences({ kind: "wake", privilege: 1 })).toEqual(["5"]);
+  });
+
+  it("marks gaps for the selected event kind and keeps global Worker drop totals", () => {
+    const history = new ObservationHistory(2);
+    const changedMask = 1 << TrapEntry;
+    history.accept(
+      {
+        generation: 1,
+        entries: [
+          { ...interrupt, sequence: 0n },
+          { ...wait, sequence: 1n },
+          { kind: "gap", firstSequence: 2n, lastSequence: 3n, dropped: { [SatpWrite]: 2n } },
+          { ...interrupt, sequence: 4n },
+          { ...wait, sequence: 5n },
+          { ...wake, sequence: 6n },
+          {
+            kind: "gap",
+            firstSequence: 7n,
+            lastSequence: 9n,
+            dropped: { [WfiWake]: 2n, [TrapEntry]: 1n },
+          },
+        ],
+        dropped: { [SatpWrite]: 2n, [WfiWake]: 2n, [TrapEntry]: 1n },
+        nextSequence: 10n,
+      },
+      { mask: defaultObservationMask & ~changedMask, changedMask, sequence: 10n },
+    );
+
+    const snapshot = history.snapshot();
+    const interrupts = timelinePage(snapshot, { kind: "interrupt" }, 0, rate);
+    expect(interrupts.entries.map(({ sequence, gapBefore }) => [sequence, gapBefore])).toEqual([
+      ["0", ""],
+      ["4", ""],
+    ]);
+    expect(interrupts.trailingGap).toBe("Worker dropped 1 event · Observation settings changed");
+    expect(interrupts.dropped).toBe(5n);
+    expect(interrupts.dropCounts).toEqual([
+      { label: "Trap entries", count: 1n },
+      { label: "satp writes", count: 2n },
+      { label: "WFI wakes", count: 2n },
+    ]);
+    expect(timelinePage(snapshot, { kind: "wake" }, 0, rate).trailingGap).toBe(
+      "Worker dropped 2 events",
+    );
+
+    const byPrivilege = timelinePage(snapshot, { privilege: 3 }, 0, rate);
+    expect(byPrivilege.entries[1]?.gapBefore).toBe(
+      "Worker dropped 2 events · Older events were removed from browser history",
+    );
+    expect(byPrivilege.trailingGap).toBe("Worker dropped 3 events · Observation settings changed");
   });
 
   it("pages through bounded history in sequence order and counts only Worker drops", () => {

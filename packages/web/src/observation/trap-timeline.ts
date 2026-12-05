@@ -1,4 +1,4 @@
-import { ObservationKind, observationKinds } from "@benchtop-riscv/core";
+import { allObservationMask, ObservationKind, observationKinds } from "@benchtop-riscv/core";
 import type { ObservationEvent, Privilege } from "@benchtop-riscv/core";
 import { formatHex } from "../format.js";
 import { privilegeModes } from "./cpu-state.js";
@@ -15,6 +15,16 @@ export const timelineKinds = {
 } as const;
 
 export type TimelineKind = keyof typeof timelineKinds;
+
+// The recorder counts both exceptions and interrupts as trap entries.
+const observationKindForFilter: Record<TimelineKind, ObservationKind> = {
+  exception: ObservationKind.TrapEntry,
+  interrupt: ObservationKind.TrapEntry,
+  return: ObservationKind.TrapReturn,
+  satp: ObservationKind.SatpWrite,
+  wait: ObservationKind.WfiWait,
+  wake: ObservationKind.WfiWake,
+};
 
 export interface TimelineFilter {
   readonly kind?: TimelineKind;
@@ -105,16 +115,23 @@ export function formatTimelineEntry(event: ObservationEvent, rate?: bigint) {
   }
 }
 
-function describeGaps(entries: ObservationHistorySnapshot["entries"], start: number, end: number) {
+function describeGaps(
+  entries: ObservationHistorySnapshot["entries"],
+  start: number,
+  end: number,
+  mask: number,
+) {
   let dropped = 0n;
   let trimmed = false;
   let armingChanged = false;
   for (let index = start; index < end; index++) {
     const entry = entries[index]!;
     if (entry.kind !== "discontinuity") continue;
-    for (const count of Object.values(entry.dropped)) dropped += count;
-    trimmed ||= entry.trimmedMask !== 0;
-    armingChanged ||= entry.changedMask !== 0;
+    for (const kind of observationKinds) {
+      if ((mask & (1 << kind)) !== 0) dropped += entry.dropped[kind] ?? 0n;
+    }
+    trimmed ||= (entry.trimmedMask & mask) !== 0;
+    armingChanged ||= (entry.changedMask & mask) !== 0;
   }
   const reasons = [];
   if (dropped > 0n) {
@@ -149,10 +166,12 @@ export function timelinePage(
     label: dropLabels[kind],
     count: history.dropped[kind] ?? 0n,
   }));
+  const gapMask =
+    filter.kind === undefined ? allObservationMask : 1 << observationKindForFilter[filter.kind];
   let historyIndex = start === 0 ? 0 : history.entries.indexOf(events[start - 1]!) + 1;
   const entries = events.slice(start, end).map((event) => {
     const index = history.entries.indexOf(event, historyIndex);
-    const gapBefore = describeGaps(history.entries, historyIndex, index);
+    const gapBefore = describeGaps(history.entries, historyIndex, index, gapMask);
     historyIndex = index + 1;
     return { ...formatTimelineEntry(event, rate), gapBefore };
   });
@@ -160,7 +179,7 @@ export function timelinePage(
     entries,
     trailingGap:
       total > 0 && end === total
-        ? describeGaps(history.entries, historyIndex, history.entries.length)
+        ? describeGaps(history.entries, historyIndex, history.entries.length, gapMask)
         : "",
     total,
     first: start + 1,
