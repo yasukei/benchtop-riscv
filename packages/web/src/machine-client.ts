@@ -12,6 +12,7 @@ export type ClientEvent = MachineToUiMessage | { type: "connectionError" };
 
 /** Talks to the machine Worker and fans its messages out to subscribers. */
 export class MachineClient {
+  private lastRequestId = 0;
   private readonly listeners = new Set<(event: ClientEvent) => void>();
   private readonly onMessage: EventListener = (event) => {
     this.emit((event as MessageEvent<MachineToUiMessage>).data);
@@ -31,6 +32,11 @@ export class MachineClient {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  /** Reserve an ID before posting so the caller can record the pending request. */
+  allocateRequestId(): number {
+    return ++this.lastRequestId;
   }
 
   send(message: UiToMachineMessage): void {

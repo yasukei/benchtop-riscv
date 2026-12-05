@@ -13,6 +13,10 @@ Until 1.0.0, any release may break compatibility.
 - The browser keeps Linux guest timers in step with real time when the host can keep up. The Worker sleeps between idle guest deadlines to reduce host CPU use.
 - `wfi` waits for a locally enabled interrupt. The hart can skip idle attempts to the next device deadline within its run budget.
 
+### Fixed
+
+- Keep browser controls busy until the Worker replies to the current request, and show a new ELF file name only after its load succeeds.
+
 ## [0.3.0] - 2026-12-03
 
 Milestone 3 boots the bundled RV32IMA Linux guest through OpenSBI to a BusyBox shell

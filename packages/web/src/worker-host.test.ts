@@ -110,7 +110,7 @@ function setup() {
     posted,
     scheduler,
     load(image = makeElf()) {
-      host.handle({ type: "load", name: "test.elf", image });
+      host.handle({ type: "load", requestId: 1, name: "test.elf", image });
     },
     state(): State {
       const state = posted.findLast((message): message is State => message.type === "state");
@@ -134,6 +134,7 @@ describe("createWorkerHost", () => {
     load();
     expect(state()).toEqual({
       type: "state",
+      requestId: 1,
       status: "loaded",
       pc: base,
       x: Array(32).fill(0),
@@ -152,17 +153,18 @@ describe("createWorkerHost", () => {
         words: [0x800000b7, ((exitCode * 2 + 1) << 20) | 0x113, 0x1020a023, loop],
       }),
     );
-    host.handle({ type: "run" });
-    expect(state()).toMatchObject({ status: "running", instret: 0 });
+    host.handle({ type: "run", requestId: 3 });
+    expect(state()).toMatchObject({ status: "running", requestId: 3, instret: 0 });
     scheduler.tick();
     expect(state()).toMatchObject({
       status: "halted",
       instret: 10_000,
       stopReason: { kind: "halt", exitCode },
     });
+    expect(state()).not.toHaveProperty("requestId");
     expect(scheduler.tasks).toHaveLength(0);
-    host.handle({ type: "run" });
-    host.handle({ type: "step", count: 1 });
+    host.handle({ type: "run", requestId: 3 });
+    host.handle({ type: "step", requestId: 5, count: 1 });
     expect(state().instret).toBe(10_000);
     expect(scheduler.tasks).toHaveLength(0);
   });
@@ -171,16 +173,17 @@ describe("createWorkerHost", () => {
     const { host, load, state } = setup();
     load();
     const loaded = state();
-    host.handle({ type: "step", count: 2 });
+    host.handle({ type: "step", requestId: 5, count: 2 });
     expect(state()).toMatchObject({
       status: "paused",
+      requestId: 5,
       pc: base + 8,
       instret: 2,
       instruction: increment,
       stopReason: { kind: "budget" },
     });
     expect(state().x[1]).toBe(2);
-    host.handle({ type: "step", count: 1 });
+    host.handle({ type: "step", requestId: 5, count: 1 });
     expect(state()).toMatchObject({ pc: base + 12, instret: 3, instruction: loop });
     expect(loaded.x).toEqual(Array(32).fill(0));
   });
@@ -188,17 +191,17 @@ describe("createWorkerHost", () => {
   it("pauses between slices and resumes without reviving an old queued slice", () => {
     const { host, load, state, scheduler } = setup();
     load();
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     scheduler.tick(100);
     expect(state().instret).toBe(10_000);
-    host.handle({ type: "pause" });
-    expect(state().status).toBe("paused");
-    host.handle({ type: "run" });
+    host.handle({ type: "pause", requestId: 4 });
+    expect(state()).toMatchObject({ status: "paused", requestId: 4 });
+    host.handle({ type: "run", requestId: 3 });
     scheduler.tick(100); // The slice queued before pause is stale.
     expect(state().instret).toBe(10_000);
     scheduler.tick(100);
     expect(state().instret).toBe(20_000);
-    host.handle({ type: "pause" });
+    host.handle({ type: "pause", requestId: 4 });
     scheduler.tick();
     expect(state()).toMatchObject({ status: "paused", instret: 20_000 });
     expect(scheduler.tasks).toHaveLength(0);
@@ -207,9 +210,9 @@ describe("createWorkerHost", () => {
   it("limits periodic running snapshots to 100 ms and ignores duplicate run and step", () => {
     const { host, posted, load, state, scheduler } = setup();
     load();
-    host.handle({ type: "run" });
-    host.handle({ type: "run" });
-    host.handle({ type: "step", count: 5 });
+    host.handle({ type: "run", requestId: 3 });
+    host.handle({ type: "run", requestId: 3 });
+    host.handle({ type: "step", requestId: 5, count: 5 });
     expect(scheduler.tasks).toHaveLength(1);
     expect(state().instret).toBe(0);
     const count = posted.length;
@@ -219,6 +222,7 @@ describe("createWorkerHost", () => {
     scheduler.tick(1);
     expect(posted).toHaveLength(count + 1);
     expect(state()).toMatchObject({ status: "running", instret: 30_000 });
+    expect(state()).not.toHaveProperty("requestId");
     scheduler.tick(99);
     expect(posted).toHaveLength(count + 1);
     scheduler.tick(1);
@@ -228,7 +232,7 @@ describe("createWorkerHost", () => {
   it("yields after fixed attempts even when every instruction traps", () => {
     const { host, load, state, scheduler } = setup();
     load(makeElf({ words: [0xffff_ffff] }));
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     scheduler.tick(100);
     expect(state()).toMatchObject({
       status: "running",
@@ -238,7 +242,7 @@ describe("createWorkerHost", () => {
       stopReason: { kind: "budget" },
     });
     expect(scheduler.tasks).toHaveLength(1);
-    host.handle({ type: "pause" });
+    host.handle({ type: "pause", requestId: 4 });
     expect(state().status).toBe("paused");
   });
 
@@ -247,9 +251,9 @@ describe("createWorkerHost", () => {
     (command) => {
       const { host, load, state, scheduler } = setup();
       load();
-      host.handle({ type: "step", count: 2 });
-      host.handle({ type: "run" });
-      if (command === "reset") host.handle({ type: "reset" });
+      host.handle({ type: "step", requestId: 5, count: 2 });
+      host.handle({ type: "run", requestId: 3 });
+      if (command === "reset") host.handle({ type: "reset", requestId: 6 });
       else load(makeElf({ words: [loop] }));
       expect(state()).toMatchObject({
         status: "loaded",
@@ -271,13 +275,13 @@ describe("createWorkerHost", () => {
     const run = vi.spyOn(board, "run");
     const { host, posted, load, state, scheduler } = setup();
     load();
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     vi.spyOn(board, "load").mockImplementationOnce(() => {
       throw new Error("Device reset failed");
     });
 
     const before = posted.length;
-    host.handle({ type: "reset" });
+    host.handle({ type: "reset", requestId: 6 });
     expect(posted).toHaveLength(before + 1);
     expect(state()).toMatchObject({
       status: "fault",
@@ -293,13 +297,13 @@ describe("createWorkerHost", () => {
     const { host, load, state, scheduler } = setup();
     load(makeElf({ htif: true, words: [0x800000b7, 0x00100113, 0x1020a023, loop] }));
     for (let i = 0; i < 2; i++) {
-      host.handle({ type: "run" });
+      host.handle({ type: "run", requestId: 3 });
       scheduler.tick();
       expect(state()).toMatchObject({
         status: "halted",
         stopReason: { kind: "halt", exitCode: 0 },
       });
-      host.handle({ type: "reset" });
+      host.handle({ type: "reset", requestId: 6 });
       expect(state()).toMatchObject({
         status: "loaded",
         pc: base,
@@ -318,22 +322,23 @@ describe("createWorkerHost", () => {
     load(image);
     expect(posted[0]).toMatchObject({
       type: "loadError",
+      requestId: 1,
       code,
       message: expect.stringContaining("test.elf:"),
     });
-    expect(state().status).toBe("empty");
+    expect(state()).toMatchObject({ status: "empty", requestId: 1 });
   });
 
   it("preserves execution and the reset image after a rejected replacement", () => {
     const { host, posted, load, state, scheduler } = setup();
     load();
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     load(makeElf({ address: 0x1000 }));
     expect(posted.at(-2)).toMatchObject({ type: "loadError", code: "segment-outside-ram" });
     expect(state().status).toBe("running");
     scheduler.tick(100);
     expect(state().instret).toBe(10_000);
-    host.handle({ type: "reset" });
+    host.handle({ type: "reset", requestId: 6 });
     expect(state()).toMatchObject({
       status: "loaded",
       pc: base,
@@ -365,7 +370,7 @@ describe("createWorkerHost", () => {
     const run = vi.spyOn(board, "run");
     const { host, posted, load, state, scheduler } = setup();
     load();
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     vi.spyOn(board, "load").mockImplementationOnce(() => {
       throw new Error("Device initialization failed");
     });
@@ -381,7 +386,7 @@ describe("createWorkerHost", () => {
     expect(run).not.toHaveBeenCalled();
     expect(scheduler.tasks).toHaveLength(0);
 
-    host.handle({ type: "reset" });
+    host.handle({ type: "reset", requestId: 6 });
     expect(state()).toMatchObject({
       status: "loaded",
       instruction: increment,
@@ -389,18 +394,19 @@ describe("createWorkerHost", () => {
     });
   });
 
-  const ignored: UiToMachineMessage[] = [
-    { type: "run" },
-    { type: "pause" },
-    { type: "step", count: 1 },
-    { type: "reset" },
-  ];
+  const ignored = [
+    { type: "run", requestId: 3 },
+    { type: "pause", requestId: 4 },
+    { type: "step", requestId: 5, count: 1 },
+    { type: "reset", requestId: 6 },
+  ] as const satisfies UiToMachineMessage[];
   it.each(ignored)("answers $type before load with the empty state", (message) => {
     const { host, posted, state, scheduler } = setup();
     host.handle(message);
     expect(posted).toHaveLength(1);
     expect(state()).toEqual({
       type: "state",
+      requestId: message.requestId,
       status: "empty",
       pc: 0,
       x: Array(32).fill(0),
@@ -416,7 +422,7 @@ describe("createWorkerHost", () => {
     (count) => {
       const { host, load, state } = setup();
       load();
-      host.handle({ type: "step", count });
+      host.handle({ type: "step", requestId: 5, count });
       expect(state()).toMatchObject({ status: "loaded", pc: base, instret: 0 });
     },
   );
@@ -431,10 +437,10 @@ describe("createWorkerHost", () => {
     load();
 
     if (command === "run") {
-      host.handle({ type: "run" });
+      host.handle({ type: "run", requestId: 3 });
       scheduler.tick(1);
     } else {
-      host.handle({ type: "step", count: 1 });
+      host.handle({ type: "step", requestId: 5, count: 1 });
     }
     expect(state()).toMatchObject({
       status: "fault",
@@ -442,8 +448,8 @@ describe("createWorkerHost", () => {
     });
     expect(scheduler.tasks).toHaveLength(0);
 
-    host.handle({ type: "run" });
-    host.handle({ type: "step", count: 1 });
+    host.handle({ type: "run", requestId: 3 });
+    host.handle({ type: "step", requestId: 5, count: 1 });
     expect(run).toHaveBeenCalledTimes(1);
     expect(scheduler.tasks).toHaveLength(0);
   });
@@ -459,13 +465,13 @@ describe("createWorkerHost", () => {
     vi.spyOn(board, "run").mockReturnValue(reason);
     const { host, load, state, scheduler } = setup();
     load();
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     scheduler.tick(1);
     expect(state()).toMatchObject({ status, stopReason: reason });
     expect(scheduler.tasks).toHaveLength(0);
     if (status === "fault") {
-      host.handle({ type: "run" });
-      host.handle({ type: "step", count: 1 });
+      host.handle({ type: "run", requestId: 3 });
+      host.handle({ type: "step", requestId: 5, count: 1 });
       expect(board.run).toHaveBeenCalledTimes(1);
     }
   });
@@ -484,6 +490,7 @@ function makeBoot(words: number[] = [loop]): Boot {
   header.setUint32(56, 0x0543_5352, true); // Linux Image magic2
   return {
     type: "boot",
+    requestId: 2,
     firmware: { format: "raw", image, runtimeSize: 0x3000 },
     kernel,
     initramfs: Uint8Array.of(1, 2, 3).buffer,
@@ -518,7 +525,13 @@ describe("Worker virt board", () => {
 
     host.handle(boot);
     const first = state();
-    expect(first).toMatchObject({ status: "loaded", pc: base, instret: 0, instruction: increment });
+    expect(first).toMatchObject({
+      requestId: boot.requestId,
+      status: "loaded",
+      pc: base,
+      instret: 0,
+      instruction: increment,
+    });
     expect(load).toHaveBeenCalledWith({
       firmware: {
         format: "raw",
@@ -529,12 +542,12 @@ describe("Worker virt board", () => {
       initramfs: new Uint8Array(boot.initramfs),
       bootargs: boot.bootargs,
     });
-    host.handle({ type: "step", count: 1 });
+    host.handle({ type: "step", requestId: 5, count: 1 });
     expect(state()).toMatchObject({ status: "paused", pc: base + 4, instret: 1 });
-    host.handle({ type: "run" });
-    host.handle({ type: "reset" });
+    host.handle({ type: "run", requestId: 3 });
+    host.handle({ type: "reset", requestId: 6 });
     scheduler.tick();
-    expect(state()).toEqual(first);
+    expect(state()).toEqual({ ...first, requestId: 6 });
     expect(board.hart.instret).toBe(0);
     expect(load).toHaveBeenCalledTimes(2);
     expect(load.mock.calls[1]![0]).toBe(load.mock.calls[0]![0]);
@@ -543,7 +556,7 @@ describe("Worker virt board", () => {
   it("posts one UART batch per slice even between state snapshots", () => {
     const { host, posted, scheduler } = setup();
     host.handle(makeBoot(uartProgram));
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     const before = posted.length;
 
     scheduler.tick();
@@ -573,16 +586,16 @@ describe("Worker virt board", () => {
     expect(posted).toHaveLength(before);
     expect(push).not.toHaveBeenCalled();
 
-    host.handle({ type: "step", count: 2 });
+    host.handle({ type: "step", requestId: 5, count: 2 });
     expect(push).toHaveBeenCalledExactlyOnceWith(first);
     expect(state().x[2]).toBe(1);
-    host.handle({ type: "step", count: 1 });
+    host.handle({ type: "step", requestId: 5, count: 1 });
     expect(push.mock.calls).toEqual([[first], [Uint8Array.of(17)], [second]]);
     expect(state().x[2]).toBe(2);
 
-    host.handle({ type: "reset" });
+    host.handle({ type: "reset", requestId: 6 });
     push.mockClear();
-    host.handle({ type: "step", count: 2 });
+    host.handle({ type: "step", requestId: 5, count: 2 });
     expect(push).not.toHaveBeenCalled();
     expect(state().x[2]).toBe(0);
   });
@@ -614,12 +627,12 @@ describe("Worker virt board", () => {
       throw new Error("Reset failed");
     });
 
-    host.handle({ type: "reset" });
+    host.handle({ type: "reset", requestId: 6 });
     expect(state()).toMatchObject({
       status: "fault",
       stopReason: { kind: "fatal", message: "Reset failed" },
     });
-    host.handle({ type: "reset" });
+    host.handle({ type: "reset", requestId: 6 });
     expect(state()).toMatchObject({ status: "loaded", stopReason: undefined });
   });
 
@@ -635,7 +648,7 @@ describe("Worker virt board", () => {
     );
     const { host, posted, state, scheduler } = setup();
     host.handle(makeBoot(uartProgram));
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     scheduler.tick();
 
     expect(posted.at(-2)).toEqual({ type: "consoleOutput", bytes: Uint8Array.of(65) });
@@ -649,14 +662,14 @@ describe("Worker virt board", () => {
   it("switches between virt and ELF and resets the selected board", () => {
     const { host, load, state, scheduler } = setup();
     load();
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     host.handle(makeBoot([loop]));
     scheduler.tick();
     expect(state()).toMatchObject({ status: "loaded", instruction: loop, instret: 0 });
 
     load();
-    host.handle({ type: "step", count: 1 });
-    host.handle({ type: "reset" });
+    host.handle({ type: "step", requestId: 5, count: 1 });
+    host.handle({ type: "reset", requestId: 6 });
     expect(state()).toMatchObject({ status: "loaded", instruction: increment, instret: 0 });
   });
 
@@ -686,19 +699,19 @@ describe("Worker virt board", () => {
     code.setUint32(leaf, ramPte, true);
     code.setUint32(leaf + 4, 0x0400_0009, true); // executable megapage backed by UART MMIO
     host.handle(boot);
-    host.handle({ type: "step", count: firmware.length });
+    host.handle({ type: "step", requestId: 5, count: firmware.length });
     expect(state()).toMatchObject({ status: "paused", pc: virtualPc, instruction: loop });
     expect(board.readWord(base + leaf)).toBe(ramPte);
 
     board.hart.pc = 0xc040_0000;
-    host.handle({ type: "pause" });
+    host.handle({ type: "pause", requestId: 4 });
     expect(state()).toMatchObject({ status: "paused", pc: 0xc040_0000, instruction: undefined });
 
     board.hart.pc = virtualPc;
     vi.spyOn(board, "readWord").mockImplementationOnce(() => {
       throw new Error("Inspection failed");
     });
-    host.handle({ type: "pause" });
+    host.handle({ type: "pause", requestId: 4 });
     expect(state()).toMatchObject({
       status: "paused",
       pc: virtualPc,
@@ -720,13 +733,13 @@ describe("Worker virt board pacing", () => {
     vi.spyOn(machine, "createVirtBoard").mockReturnValue(board);
     const worker = setup();
     worker.host.handle(makeBoot(words));
-    if (steps > 0) worker.host.handle({ type: "step", count: steps });
+    if (steps > 0) worker.host.handle({ type: "step", requestId: 5, count: steps });
     return { ...worker, board, run: vi.spyOn(board, "run") };
   }
 
   it("runs full slices whenever the guest is behind or level", () => {
     const { board, host, run, scheduler } = setupVirt();
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     scheduler.tick();
     scheduler.tick(0.2);
     scheduler.tick(0.2);
@@ -737,7 +750,7 @@ describe("Worker virt board pacing", () => {
 
   it("sleeps for the gap when a busy guest is ahead", () => {
     const { board, host, run, scheduler } = setupVirt();
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     scheduler.tick();
     scheduler.tick(0.025);
     expect(run).toHaveBeenCalledTimes(1);
@@ -775,7 +788,7 @@ describe("Worker virt board pacing", () => {
       interrupt.setDeadline(start + interval);
       const hostStart = 1.1; // Subtracting this from 4.1 loses a fraction of an attempt.
       scheduler.time = hostStart;
-      host.handle({ type: "run" });
+      host.handle({ type: "run", requestId: 3 });
       scheduler.tick();
 
       for (let index = 1; index <= deadlines; index++) {
@@ -816,7 +829,7 @@ describe("Worker virt board pacing", () => {
       expect(board.attemptCount).toBe(start + 2_500n * attemptsPerMs);
       return 1;
     });
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     scheduler.tick();
     expect(scheduler.timers).toHaveLength(0);
     expect(scheduler.tasks).toHaveLength(0);
@@ -840,7 +853,7 @@ describe("Worker virt board pacing", () => {
       expect(board.attemptCount).toBe(start + 3_000n * attemptsPerMs);
       return 1;
     });
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     scheduler.tick();
     const timer = scheduler.nextTimer!;
 
@@ -863,7 +876,7 @@ describe("Worker virt board pacing", () => {
     const push = vi.spyOn(board, "pushInput");
     const bytes = Uint8Array.from({ length: 17 }, (_, index) => index + 1);
     host.handle({ type: "consoleInput", bytes });
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     scheduler.tick();
     expect(board.waiting).toBe(true);
     expect(board.hart.x[2]).toBe(16);
@@ -881,7 +894,7 @@ describe("Worker virt board pacing", () => {
     const { board, host, scheduler } = setupVirt([wfi, loop], 1);
     const push = vi.spyOn(board, "pushInput");
     host.handle({ type: "consoleInput", bytes: new Uint8Array(17) });
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     scheduler.tick();
     expect(board.waiting).toBe(true);
     expect(push).toHaveReturnedWith(16);
@@ -897,7 +910,7 @@ describe("Worker virt board pacing", () => {
     const { board, host, run, scheduler } = setupVirt([wfi, loop], 1);
     const start = board.attemptCount;
     expect(board.nextDeadline).toBe(((1n << 64n) - 1n) * 10n);
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     scheduler.tick();
     for (let checkpoint = 1; checkpoint <= 24; checkpoint++) {
       expect(scheduler.nextTimer?.at).toBe(checkpoint * horizonMs);
@@ -914,7 +927,7 @@ describe("Worker virt board pacing", () => {
     const fired = vi.fn(() => expect(scheduler.time).toBe(horizonMs + 42));
     const interrupt = board.hart.connectInterruptSource(fired);
     interrupt.setDeadline(board.attemptCount + BigInt(horizonMs + 42) * attemptsPerMs);
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     scheduler.tick();
     expect(scheduler.nextTimer?.at).toBe(horizonMs);
     scheduler.fireTimer();
@@ -931,19 +944,19 @@ describe("Worker virt board pacing", () => {
     const fired = vi.fn();
     const interrupt = board.hart.connectInterruptSource(fired);
     interrupt.setDeadline(start + 10_000n * attemptsPerMs);
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     scheduler.tick();
     expect(scheduler.nextTimer?.at).toBe(10_000);
     expect(scheduler.tasks).toHaveLength(0);
 
     scheduler.time = 5_000;
-    host.handle({ type: "pause" });
+    host.handle({ type: "pause", requestId: 4 });
     expect(board.attemptCount).toBe(start + 5_000n * attemptsPerMs);
     expect(state().status).toBe("paused");
     expect(scheduler.nextTimer).toBeUndefined();
 
     scheduler.time = 125_000;
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     scheduler.tick();
     expect(scheduler.nextTimer?.at).toBe(130_000);
     expect(fired).not.toHaveBeenCalled();
@@ -954,11 +967,11 @@ describe("Worker virt board pacing", () => {
   it("synchronizes a waiting guest before its first queued slice runs", () => {
     const { board, host, scheduler, state } = setupVirt([wfi, loop], 1);
     const start = board.attemptCount;
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     expect(scheduler.timers).toHaveLength(0);
 
     scheduler.time = 50;
-    host.handle({ type: "pause" });
+    host.handle({ type: "pause", requestId: 4 });
     expect(state().status).toBe("paused");
     expect(board.attemptCount).toBe(start + 50n * attemptsPerMs);
     scheduler.tick();
@@ -981,12 +994,12 @@ describe("Worker virt board pacing", () => {
         expect(board.attemptCount).toBe(deadline + 1n);
         return 1;
       });
-      host.handle({ type: "run" });
+      host.handle({ type: "run", requestId: 3 });
       scheduler.tick();
       const timer = scheduler.nextTimer!;
       scheduler.time = 1_100;
 
-      if (type === "pause") host.handle({ type });
+      if (type === "pause") host.handle({ type, requestId: 4 });
       else host.handle({ type, bytes: Uint8Array.of(65) });
       expect(fired).toHaveBeenCalledOnce();
       expect(board.waiting).toBe(false);
@@ -1023,11 +1036,11 @@ describe("Worker virt board pacing", () => {
       }
     });
     interrupt.setDeadline(firstDeadline);
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     scheduler.tick();
     scheduler.time = 1_100;
 
-    host.handle({ type: "pause" });
+    host.handle({ type: "pause", requestId: 4 });
     expect(state().status).toBe("paused");
     expect(fired).toEqual([firstDeadline, secondDeadline]);
     expect(board.waiting).toBe(true);
@@ -1036,16 +1049,16 @@ describe("Worker virt board pacing", () => {
   });
 
   const stopMessages = [
-    { type: "pause" },
-    { type: "reset" },
-    { type: "load", name: "loop.elf", image: makeElf() },
+    { type: "pause", requestId: 4 },
+    { type: "reset", requestId: 6 },
+    { type: "load", requestId: 1, name: "loop.elf", image: makeElf() },
     makeBoot([increment, loop]),
   ] satisfies UiToMachineMessage[];
   it.each(stopMessages)(
     "cancels a timed sleep on $type and ignores its stale callback",
     (message) => {
       const { host, run, scheduler, state } = setupVirt([wfi, loop], 1);
-      host.handle({ type: "run" });
+      host.handle({ type: "run", requestId: 3 });
       scheduler.tick();
       const timer = scheduler.nextTimer!;
       host.handle(message);
@@ -1053,7 +1066,7 @@ describe("Worker virt board pacing", () => {
       expect(timer.canceled).toBe(true);
       expect(scheduler.nextTimer).toBeUndefined();
 
-      host.handle({ type: "run" });
+      host.handle({ type: "run", requestId: 3 });
       timer.task();
       expect(run).not.toHaveBeenCalled();
       expect(scheduler.tasks).toHaveLength(1);
@@ -1062,7 +1075,7 @@ describe("Worker virt board pacing", () => {
 
   it("keeps the virt timer after rejecting an ELF replacement", () => {
     const { host, load, run, scheduler, state } = setupVirt();
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     scheduler.tick();
     scheduler.tick();
     const timer = scheduler.nextTimer!;
@@ -1083,7 +1096,7 @@ describe("Worker virt board pacing", () => {
       attempts += BigInt(count);
       return { kind: "budget" };
     });
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     scheduler.tick(10_000);
     for (let index = 0; index < 1_001; index++) scheduler.tick();
     expect(scheduler.tasks).toHaveLength(0);
@@ -1097,7 +1110,7 @@ describe("Worker virt board pacing", () => {
       interrupt.setDeadline(board.attemptCount + 5_000n * attemptsPerMs);
     });
     interrupt.setDeadline(board.attemptCount + 5_000n * attemptsPerMs);
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     scheduler.tick();
     scheduler.time = 45_000;
     scheduler.fireTimer();
@@ -1107,12 +1120,12 @@ describe("Worker virt board pacing", () => {
 
   it("re-anchors a busy virt guest on resume", () => {
     const { board, host, run, scheduler } = setupVirt();
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     scheduler.tick();
     scheduler.tick();
-    host.handle({ type: "pause" });
+    host.handle({ type: "pause", requestId: 4 });
     scheduler.time = 10_000;
-    host.handle({ type: "run" });
+    host.handle({ type: "run", requestId: 3 });
     scheduler.tick();
     scheduler.tick();
     expect(run).toHaveBeenCalledTimes(2);

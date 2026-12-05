@@ -47,24 +47,26 @@ describe("MachineClient", () => {
     const events: ClientEvent[] = [];
     client.subscribe((event) => events.push(event));
     const image = new ArrayBuffer(16);
-    const commands: UiToMachineMessage[] = [
-      { type: "load", name: "test.elf", image },
-      { type: "run" },
-      { type: "pause" },
-      { type: "step", count: 2 },
-      { type: "reset" },
-    ];
+    const commands = [
+      { type: "load", requestId: client.allocateRequestId(), name: "test.elf", image },
+      { type: "run", requestId: client.allocateRequestId() },
+      { type: "pause", requestId: client.allocateRequestId() },
+      { type: "step", requestId: client.allocateRequestId(), count: 2 },
+      { type: "reset", requestId: client.allocateRequestId() },
+    ] satisfies UiToMachineMessage[];
     commands.forEach((command) => client.send(command));
+    expect(commands.map((command) => command.requestId)).toEqual([1, 2, 3, 4, 5]);
     expect(worker.sent).toEqual(commands);
     expect(worker.transfers).toEqual([[image], undefined, undefined, undefined, undefined]);
     // Model the structured clone that postMessage performs in a real Worker.
     const received = structuredClone(worker.sent[0], { transfer: worker.transfers[0] });
     expect(image.byteLength).toBe(0);
-    expect(received).toMatchObject({ type: "load", name: "test.elf" });
+    expect(received).toMatchObject({ type: "load", requestId: 1, name: "test.elf" });
     if (received?.type === "load") expect(received.image.byteLength).toBe(16);
     const messages: MachineToUiMessage[] = [
       {
         type: "state",
+        requestId: 4,
         status: "paused",
         pc: 0x8000_0004,
         x: Array(32).fill(0),
@@ -72,7 +74,7 @@ describe("MachineClient", () => {
         instruction: undefined,
         stopReason: { kind: "budget" },
       },
-      { type: "loadError", code: "bad-magic", message: "Missing ELF magic" },
+      { type: "loadError", requestId: 1, code: "bad-magic", message: "Missing ELF magic" },
     ];
     messages.forEach((message) => worker.dispatch("message", message));
     expect(events).toEqual(messages);
@@ -88,6 +90,7 @@ describe("MachineClient", () => {
     const initramfs = Uint8Array.of(3).buffer;
     const boot = {
       type: "boot",
+      requestId: 2,
       firmware: { format: "raw", image: firmware, runtimeSize: 4096 },
       kernel,
       initramfs,
@@ -95,10 +98,11 @@ describe("MachineClient", () => {
     } as const;
     client.send(boot);
     expect(worker.transfers[0]).toEqual([firmware, kernel, initramfs]);
-    const received = structuredClone(boot, { transfer: worker.transfers[0] });
+    const received = structuredClone(worker.sent[0], { transfer: worker.transfers[0] });
     expect([firmware.byteLength, kernel.byteLength, initramfs.byteLength]).toEqual([0, 0, 0]);
     expect(received).toEqual({
       type: "boot",
+      requestId: 2,
       firmware: { format: "raw", image: Uint8Array.of(1).buffer, runtimeSize: 4096 },
       kernel: Uint8Array.of(2).buffer,
       initramfs: Uint8Array.of(3).buffer,
@@ -122,6 +126,7 @@ describe("MachineClient", () => {
 
     client.send({
       type: "boot",
+      requestId: 2,
       firmware: { format: "raw", image: firmware, runtimeSize: 4096 },
       kernel: shared,
       initramfs: shared,

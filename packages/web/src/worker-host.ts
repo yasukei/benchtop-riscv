@@ -74,11 +74,12 @@ export function createWorkerHost(
     }
   }
 
-  function postState(): void {
+  function postState(requestId?: number): void {
     const board = program?.board;
     const hart = board?.hart;
     post({
       type: "state",
+      ...(requestId === undefined ? {} : { requestId }),
       status,
       pc: hart?.pc ?? 0,
       x: hart ? Array.from(hart.x) : Array<number>(32).fill(0),
@@ -290,6 +291,7 @@ export function createWorkerHost(
             if (error instanceof ElfError || error instanceof LoadError) {
               post({
                 type: "loadError",
+                requestId: message.requestId,
                 code: error.code,
                 message: `${message.name}: ${error.message}`,
               });
@@ -374,7 +376,7 @@ export function createWorkerHost(
           }
           break;
       }
-      postState();
+      postState(message.requestId);
     },
   };
 }
