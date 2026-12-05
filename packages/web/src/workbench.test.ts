@@ -32,6 +32,7 @@ function setup() {
   const workbench = new Workbench({
     getObservation: () => observation.snapshot(),
     getSbiLog: () => observation.sbiSnapshot(),
+    getSyscallLog: () => observation.syscallSnapshot(),
     allocateRequestId: () => ++lastRequestId,
     send,
     subscribe: (listener) => {

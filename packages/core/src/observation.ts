@@ -80,6 +80,15 @@ export const defaultObservationMask = allObservationMask;
 
 export type ObservationDropCounts = Readonly<Partial<Record<ObservationKind, bigint>>>;
 
+export interface SyscallArgumentCapture {
+  /** Index in the raw a0–a7 words. */
+  readonly argument: number;
+  readonly bytes: Uint8Array;
+  /** Requested byte count when known for write or writev. Absent for a NUL-terminated path. */
+  readonly originalLength?: number;
+  readonly status: "complete" | "truncated" | "unreadable";
+}
+
 interface EventHeader {
   readonly sequence: bigint;
   readonly attempt: bigint;
@@ -99,6 +108,7 @@ export type ObservationEvent = EventHeader &
         readonly sscratch: number;
         /** Raw a0–a7 words, present for ecalls. */
         readonly args?: readonly number[];
+        readonly captures?: readonly SyscallArgumentCapture[];
       }
     | {
         readonly kind: typeof ObservationKind.TrapReturn;

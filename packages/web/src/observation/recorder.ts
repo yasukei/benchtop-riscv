@@ -13,6 +13,8 @@ import type {
   Privilege,
 } from "@benchtop-riscv/core";
 import { retentionGroup, retentionGroupCount } from "./retention.js";
+import { SyscallCaptureSlots } from "./syscall-capture.js";
+import type { ReadSyscallMemory } from "./syscall-capture.js";
 
 const capacityPerGroup = 256;
 const wordRange = 2 ** 32;
@@ -39,8 +41,9 @@ export class ObservationRecorder {
   private readonly gapCounts: Uint32Array;
   private readonly gapEpochs: bigint[];
 
-  /** The trap group's 256-byte slots, reserved for synchronous capture in #113. */
-  readonly trapCaptureBytes: Uint8Array;
+  private readonly firstTrapSlot: number;
+  private readonly syscallCaptures: SyscallCaptureSlots;
+  private readSyscallMemory: ReadSyscallMemory | undefined;
 
   private sequence = 0;
   private sequenceEpoch = 0n;
@@ -64,8 +67,13 @@ export class ObservationRecorder {
     this.payloads = new Uint32Array(slots * payloadWidth);
     this.gapCounts = new Uint32Array(slots * kindCount);
     this.gapEpochs = Array<bigint>(slots * kindCount).fill(0n);
-    this.trapCaptureBytes = new Uint8Array(capacity * 256);
+    this.firstTrapSlot = retentionGroup[ObservationKind.TrapEntry] * capacity + 1;
+    this.syscallCaptures = new SyscallCaptureSlots(capacity);
     this.setMask(mask);
+  }
+
+  setSyscallMemoryReader(reader: ReadSyscallMemory | undefined): void {
+    this.readSyscallMemory = reader;
   }
 
   setMask(requestedMask: number): ObservationArming {
@@ -203,6 +211,15 @@ export class ObservationRecorder {
       data[start + 15] = a6!;
       data[start + 16] = a7!;
     }
+
+    this.syscallCaptures.capture(
+      start / payloadWidth - this.firstTrapSlot,
+      !interrupt && cause === 8 && previousPrivilege === 0 && a0 !== undefined
+        ? this.readSyscallMemory
+        : undefined,
+      data,
+      start + 9,
+    );
   };
 
   private readonly trapReturn: NonNullable<HartObserver["onTrapReturn"]> = (
@@ -313,7 +330,8 @@ export class ObservationRecorder {
     const data = this.payloads;
     const start = slot * payloadWidth;
     switch (kind) {
-      case ObservationKind.TrapEntry:
+      case ObservationKind.TrapEntry: {
+        const captures = this.syscallCaptures.read(slot - this.firstTrapSlot);
         return {
           kind,
           sequence,
@@ -327,7 +345,9 @@ export class ObservationRecorder {
           satp: data[start + 6]!,
           sscratch: data[start + 7]!,
           ...(data[start + 8] ? { args: Array.from(data.subarray(start + 9, start + 17)) } : {}),
+          ...(captures ? { captures } : {}),
         };
+      }
       case ObservationKind.TrapReturn:
         return {
           kind,

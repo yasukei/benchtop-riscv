@@ -614,6 +614,65 @@ describe("Worker virt board", () => {
     expect(load.mock.calls[1]![0]).toBe(load.mock.calls[0]![0]);
   });
 
+  it("captures a user write before the handler changes satp and overwrites the buffer", () => {
+    const { host, state } = setup();
+    const boot = makeBoot(Array<number>(0x1008 / 4).fill(0));
+    const memory = new DataView(boot.firmware.image);
+    function writeWords(offset: number, words: readonly number[]): void {
+      words.forEach((word, index) => memory.setUint32(offset + index * 4, word, true));
+    }
+    writeWords(0, [
+      0x800802b7, // lui x5, 0x80080
+      0x00128293, // addi x5, x5, 1 (Sv32 root at 0x80001000)
+      0x18029073, // csrw satp, x5
+      0x00400337, // lui x6, 0x00400
+      0x04030313, // addi x6, x6, 0x40 (user PC)
+      0x34131073, // csrw mepc, x6
+      0x800003b7, // lui x7, 0x80000
+      0x08038393, // addi x7, x7, 0x80 (physical trap handler)
+      0x30539073, // csrw mtvec, x7
+      0x00100513, // li a0, 1 (stdout)
+      0x004005b7, // lui a1, 0x00400
+      0x10058593, // addi a1, a1, 0x100 (virtual buffer address)
+      0x00400613, // li a2, 4 (length)
+      0x04000893, // li a7, 64 (write)
+      0x30200073, // mret to U-mode
+    ]);
+    writeWords(0x40, [0x00000073]); // ecall to M-mode
+    writeWords(0x80, [
+      0x18001073, // csrw satp, x0
+      0x0803a023, // sw x0, 0x80(x7) (erase the original bytes)
+      0x0803a403, // lw x8, 0x80(x7)
+      loop,
+    ]);
+    writeWords(0x100, [0x74736574]); // "test"
+    // Map the 0x00400000 superpage to the firmware's physical base, U + RWX + V.
+    writeWords(0x1004, [0x2000001f]);
+
+    host.handle(boot);
+    host.handle({ type: "step", requestId: 3, count: 20 });
+
+    const message = structuredClone(state());
+    expect(message.cpu).toMatchObject({ privilege: 3, csrs: { satp: 0 } });
+    expect(message.x[8]).toBe(0);
+    expect(message.observation.entries).toContainEqual(
+      expect.objectContaining({
+        kind: ObservationKind.TrapEntry,
+        cause: 8,
+        previousPrivilege: 0,
+        satp: 0x80080001,
+        captures: [
+          {
+            argument: 1,
+            bytes: Uint8Array.of(0x74, 0x65, 0x73, 0x74),
+            originalLength: 4,
+            status: "complete",
+          },
+        ],
+      }),
+    );
+  });
+
   it("publishes idle before sleeping even within the snapshot interval", () => {
     const { host, state, scheduler } = setup();
     host.handle(makeBoot([wfi, loop]));

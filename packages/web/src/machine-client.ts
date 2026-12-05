@@ -1,6 +1,7 @@
 import type { MachineToUiMessage, UiToMachineMessage } from "@benchtop-riscv/core";
 import { ObservationHistory } from "./observation/history.js";
 import type { SbiLogSnapshot } from "./observation/sbi-log.js";
+import type { SyscallLogSnapshot } from "./observation/syscall-log.js";
 
 /** The small Worker surface used by the client, also implemented by test doubles. */
 export interface MachineWorker {
@@ -21,7 +22,11 @@ export class MachineClient {
     const message = (event as MessageEvent<MachineToUiMessage>).data;
     if (
       message.type !== "state" ||
-      this.observation.accept(message.observation, message.observationArming)
+      this.observation.accept(
+        message.observation,
+        message.observationArming,
+        message.cpu?.board === "virt",
+      )
     ) {
       this.emit(message);
     }
@@ -49,6 +54,10 @@ export class MachineClient {
 
   getSbiLog(): SbiLogSnapshot {
     return this.observation.sbiSnapshot();
+  }
+
+  getSyscallLog(): SyscallLogSnapshot {
+    return this.observation.syscallSnapshot();
   }
 
   /** Reserve an ID before posting so the caller can record the pending request. */

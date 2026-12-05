@@ -118,6 +118,34 @@ test("inspects the pinned Linux guest across views on one boot", async ({ page }
     await inspector.getByText("SBI call log", { exact: true }).click();
   });
 
+  await test.step("Read the system calls from listing the root directory", async () => {
+    await input.pressSequentially("ls /");
+    await input.press("Enter");
+    await expect(
+      terminal.getByRole("listitem").filter({ hasText: /^[\w .-]*\bproc\b[\w .-]*$/ }),
+    ).toBeVisible();
+
+    await inspector.getByText("System call log", { exact: true }).click();
+    const calls = inspector.getByRole("table", { name: "System calls", exact: true });
+    const directoryRead = calls.getByRole("row").filter({
+      has: page.getByText("getdents64", { exact: true }),
+    });
+    await expect(directoryRead.first()).toContainText("Read directory entries.");
+    await expect(directoryRead.first()).toContainText(/\d+\.\d{8} s/);
+    await expect(directoryRead.first().getByRole("cell").nth(1)).toHaveText(/^0x[0-9a-f]{8}$/);
+    const brkCalls = calls.getByRole("row").filter({ has: page.getByText("brk", { exact: true }) });
+    await expect(brkCalls.first().getByRole("cell").last()).toHaveText(/^0x[0-7][0-9a-f]{7}$/);
+    // The pinned BusyBox lists directory names through writev on stdout.
+    const terminalWrite = calls.getByRole("row").filter({
+      has: page.getByText("writev", { exact: true }),
+      hasText: /fd=1, iov="[^"]*\bproc\b/,
+    });
+    await expect(terminalWrite.first()).toBeVisible();
+    const invocation = terminalWrite.first().getByRole("cell").nth(2).getByRole("code");
+    await expect.poll(() => invocation.innerText()).toMatch(/iov="[^"]* {2,}[^"]*\bproc\b/);
+    await inspector.getByText("System call log", { exact: true }).click();
+  });
+
   await test.step("Freeze the timeline while the guest runs another command", async () => {
     await inspector.getByLabel("Event kind").selectOption({ label: "Exception" });
     await inspector.getByRole("button", { name: "Pause timeline" }).click();

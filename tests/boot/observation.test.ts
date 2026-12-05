@@ -23,6 +23,9 @@ async function boot(mask: number, signal: AbortSignal) {
       uart += String.fromCharCode(byte);
     },
   });
+  recorder.setSyscallMemoryReader((address, buffer) =>
+    board.hart.debugReadVirtualMemory(address, buffer, 0),
+  );
   board.load(readVirtImages(fixture));
 
   for (let attempted = 0; attempted < budget; attempted += slice) {

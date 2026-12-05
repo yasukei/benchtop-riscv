@@ -189,8 +189,27 @@ td {
 }
 
 .trap-timeline,
-.sbi-call-log {
+.sbi-call-log,
+.syscall-log {
   margin-bottom: 16px;
+}
+
+.syscall-scroll {
+  max-height: 32rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.inspector .syscall-scroll th {
+  white-space: normal;
+}
+
+.inspector .syscall-invocation code {
+  white-space: pre-wrap;
+}
+
+.syscall-scroll p {
+  margin: 4px 0 0;
 }
 .timeline-controls,
 .timeline-entry-heading,

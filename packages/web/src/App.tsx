@@ -125,6 +125,7 @@ export function App({ client }: { client: MachineClient }) {
           generation={view.observationGeneration}
           getObservation={workbench.getObservation}
           getSbiLog={workbench.getSbiLog}
+          getSyscallLog={workbench.getSyscallLog}
           rate={view.virtualAttemptsPerSecond}
         />
       </div>

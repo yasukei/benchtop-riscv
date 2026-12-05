@@ -141,6 +141,11 @@ export function createWorkerHost(
     sliceToken++;
     generation++;
     recorder.clear();
+    // The observer reads as U-mode before the trap handler can change satp or the buffer.
+    const hart = program?.kind === "virt" ? program.board.hart : undefined;
+    recorder.setSyscallMemoryReader(
+      hart && ((address, buffer) => hart.debugReadVirtualMemory(address, buffer, 0)),
+    );
     status = "loaded";
     stopReason = undefined;
   }
