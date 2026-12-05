@@ -6,6 +6,8 @@ import type {
   ObservationEvent,
 } from "@benchtop-riscv/core";
 import { retentionGroup, retentionGroupCount } from "./retention.js";
+import { SbiCallLog } from "./sbi-log.js";
+import type { SbiLogSnapshot } from "./sbi-log.js";
 
 const historyPerGroup = 2048;
 // An idle Linux guest can generate enough timer traps to hide a recent user call.
@@ -43,6 +45,7 @@ function addDrops(
 }
 
 export class ObservationHistory {
+  private readonly sbiCalls = new SbiCallLog();
   private generation = 0;
   private mask = defaultObservationMask;
   private nextSequence = 0n;
@@ -66,6 +69,10 @@ export class ObservationHistory {
       entries: [...this.entries],
       dropped: { ...this.dropped },
     };
+  }
+
+  sbiSnapshot(): SbiLogSnapshot {
+    return this.sbiCalls.snapshot();
   }
 
   /** Returns false for stale state messages. Messages from one Worker arrive in order. */
@@ -119,6 +126,7 @@ export class ObservationHistory {
         });
       }
     }
+    this.sbiCalls.accept(batch, arming);
     this.trim();
     return true;
   }

@@ -1,5 +1,6 @@
 import type { MachineToUiMessage, UiToMachineMessage } from "@benchtop-riscv/core";
 import { ObservationHistory } from "./observation/history.js";
+import type { SbiLogSnapshot } from "./observation/sbi-log.js";
 
 /** The small Worker surface used by the client, also implemented by test doubles. */
 export interface MachineWorker {
@@ -44,6 +45,10 @@ export class MachineClient {
 
   getObservation() {
     return this.observation.snapshot();
+  }
+
+  getSbiLog(): SbiLogSnapshot {
+    return this.observation.sbiSnapshot();
   }
 
   /** Reserve an ID before posting so the caller can record the pending request. */

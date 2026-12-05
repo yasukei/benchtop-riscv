@@ -1,6 +1,6 @@
 import { allObservationMask, ObservationKind, observationKinds } from "@benchtop-riscv/core";
 import type { ObservationEvent, Privilege } from "@benchtop-riscv/core";
-import { formatHex } from "../format.js";
+import { formatAttemptSeconds, formatHex } from "../format.js";
 import { privilegeModes } from "./cpu-state.js";
 import type { ObservationHistorySnapshot } from "./history.js";
 import { describeTrapCause } from "./trap-causes.js";
@@ -65,19 +65,13 @@ function previousPrivilege(event: ObservationEvent): Privilege {
   return "previousPrivilege" in event ? event.previousPrivilege : event.privilege;
 }
 
-function formatSeconds(attempt: bigint, rate: bigint): string {
-  const whole = attempt / rate;
-  const fraction = ((attempt % rate) * 100_000_000n) / rate;
-  return `${whole}.${fraction.toString().padStart(8, "0")} s`;
-}
-
 export function formatTimelineEntry(event: ObservationEvent, rate?: bigint) {
   const kind = eventKind(event);
   const entry = {
     sequence: event.sequence.toString(),
     kind: timelineKinds[kind],
     attempts: event.attempt.toString(),
-    seconds: rate === undefined ? undefined : formatSeconds(event.attempt, rate),
+    seconds: rate === undefined ? undefined : formatAttemptSeconds(event.attempt, rate),
     privilege: `${privilegeModes[previousPrivilege(event)].name} → ${privilegeModes[event.privilege].name}`,
   };
   switch (event.kind) {
