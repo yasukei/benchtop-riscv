@@ -20,3 +20,4 @@ An ADR records one design decision: its context, the decision, and its consequen
 - [0008. Device attempt clock and interrupt deadlines](0008-device-attempt-clock-and-interrupt-deadlines.md)
 - [0009. Linux guest image distribution](0009-linux-guest-image-distribution.md)
 - [0010. Machine observation](0010-machine-observation.md)
+- [0011. WFI waiting attempts and deadline skips](0011-wfi-waiting-attempts.md)

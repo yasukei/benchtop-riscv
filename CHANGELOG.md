@@ -8,6 +8,10 @@ Until 1.0.0, any release may break compatibility.
 
 ## [Unreleased]
 
+### Changed
+
+- `wfi` waits for a locally enabled interrupt. The hart can skip idle attempts to the next device deadline within its run budget.
+
 ## [0.3.0] - 2026-12-03
 
 Milestone 3 boots the bundled RV32IMA Linux guest through OpenSBI to a BusyBox shell

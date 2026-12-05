@@ -115,6 +115,9 @@ it("boots the pinned RV32 guest and executes a shell command over UART", async (
   expect(Number(bannerBase)).toBe(firmwareBase);
   expect(Number(bannerSizeKiB)).toBe(Math.floor(firmwareSize / 1024));
 
+  await runUntil(() => hart.waiting, "Linux idle WFI");
+  expect(hart["privilege"], "Linux idles in S-mode").toBe(1);
+
   const replyStart = transcript.length;
   const command = Buffer.from("echo a$((1+1))b\r");
   expect(board.pushInput(command), "whole command fits in the UART FIFO").toBe(command.length);
