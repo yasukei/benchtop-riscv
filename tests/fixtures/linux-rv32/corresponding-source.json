@@ -1,5 +1,5 @@
 {
-  "url": "https://github.com/yasukei/benchtop-riscv-guest-sources/releases/download/linux-rv32-2026.02.1-1/linux-rv32-2026.02.1-1-corr-src.tar.gz",
-  "sha256": "e4db8d8999d073829ca1274d25c77db4edb7b52854aefdf3d35f5055760248ae",
-  "sizeBytes": 166768049
+  "url": "https://github.com/yasukei/benchtop-riscv-guest-sources/releases/download/linux-rv32-2026.02.1-2/linux-rv32-2026.02.1-2-corr-src.tar.gz",
+  "sha256": "a16dc8aff1c9d15983f22320ceaa0220d9276e54347b37f1927a384530f7d0fc",
+  "sizeBytes": 166769539
 }

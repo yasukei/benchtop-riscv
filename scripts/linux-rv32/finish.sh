@@ -13,10 +13,11 @@ cross=$output/host/bin/riscv32-buildroot-linux-musl-
 
 # The resolved kernel configuration is what the image actually uses.
 for required in ARCH_RV32I MMU RISCV_SBI SIFIVE_PLIC BLK_DEV_INITRD BINFMT_ELF \
-  BINFMT_SCRIPT DEVTMPFS SERIAL_8250_CONSOLE SERIAL_OF_PLATFORM; do
+  BINFMT_SCRIPT DEVTMPFS SERIAL_8250_CONSOLE SERIAL_OF_PLATFORM NO_HZ_IDLE; do
   grep -Fx "CONFIG_$required=y" "${kernel[0]}/.config"
 done
-for disabled in RISCV_ISA_C FPU EFI SMP MODULES NET; do
+grep -Fx "CONFIG_HZ=250" "${kernel[0]}/.config"
+for disabled in RISCV_ISA_C FPU EFI SMP MODULES NET HZ_PERIODIC; do
   if grep -q "^CONFIG_$disabled=" "${kernel[0]}/.config"; then
     echo "Kernel option CONFIG_$disabled must be disabled" >&2
     exit 1
@@ -57,7 +58,7 @@ done
 
 # Buildroot's legal-info hardlinks source downloads. Preserve the links so the
 # bundled download cache and legal-info do not store two copies of each tarball.
-bundle=linux-rv32-$release-1
+bundle=linux-rv32-$release-2
 mkdir -p "/build/$bundle"/{configs,scripts}
 cd "/build/$bundle"
 mv "$output/legal-info" .
