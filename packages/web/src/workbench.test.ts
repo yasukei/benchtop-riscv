@@ -31,6 +31,7 @@ function setup() {
   const observation = new ObservationHistory();
   const workbench = new Workbench({
     getObservation: () => observation.snapshot(),
+    getSbiLog: () => observation.sbiSnapshot(),
     allocateRequestId: () => ++lastRequestId,
     send,
     subscribe: (listener) => {

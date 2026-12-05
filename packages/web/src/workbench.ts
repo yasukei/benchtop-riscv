@@ -12,6 +12,7 @@ import { GuestConsole } from "./guest-console.js";
 import { fetchLinuxImages } from "./linux-images.js";
 import type { ClientEvent, MachineClient } from "./machine-client.js";
 import { csrExplanations, decodeCsr, describeCpu } from "./observation/cpu-state.js";
+import type { SbiLogSnapshot } from "./observation/sbi-log.js";
 
 export type Command = "run" | "pause" | "step" | "reset";
 
@@ -148,7 +149,7 @@ export class Workbench {
   constructor(
     private readonly client: Pick<
       MachineClient,
-      "allocateRequestId" | "send" | "subscribe" | "getObservation"
+      "allocateRequestId" | "send" | "subscribe" | "getObservation" | "getSbiLog"
     >,
   ) {}
 
@@ -224,6 +225,7 @@ export class Workbench {
   }
 
   getObservation = () => this.client.getObservation();
+  getSbiLog = (): SbiLogSnapshot => this.client.getSbiLog();
 
   setObservationMask(mask: number): number | undefined {
     if (this.connection.state !== "ready") return;

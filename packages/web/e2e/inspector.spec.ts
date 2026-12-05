@@ -92,6 +92,32 @@ test("inspects the pinned Linux guest across views on one boot", async ({ page }
       .toBe(true);
   });
 
+  await test.step("Inspect a Linux timer request in the SBI call log", async () => {
+    await inspector.getByText("SBI call log", { exact: true }).click();
+    const calls = inspector.getByRole("list", { name: "SBI calls" });
+    const timer = calls
+      .getByRole("listitem")
+      .filter({
+        has: page.getByText("set_timer", { exact: true }),
+        hasText: "SBI_SUCCESS",
+      })
+      .first();
+    await expect(timer).toBeVisible();
+    await expect(timer).toContainText("Timer (TIME)");
+    await expect(timer).toContainText(/stime_value \(ticks\) \d+/);
+    await expect(timer).toContainText(/\d+ attempts · \d+\.\d{8} s/);
+
+    await inspector.getByRole("button", { name: "Older calls" }).click();
+    const olderCalls = await calls.getByRole("listitem").allTextContents();
+    expect(olderCalls.length).toBeGreaterThan(0);
+    await echo("sbi-history");
+    expect(await calls.getByRole("listitem").allTextContents()).toEqual(olderCalls);
+    await inspector.getByRole("button", { name: "Newer calls" }).click();
+    await expect(timer).toBeVisible();
+
+    await inspector.getByText("SBI call log", { exact: true }).click();
+  });
+
   await test.step("Freeze the timeline while the guest runs another command", async () => {
     await inspector.getByLabel("Event kind").selectOption({ label: "Exception" });
     await inspector.getByRole("button", { name: "Pause timeline" }).click();

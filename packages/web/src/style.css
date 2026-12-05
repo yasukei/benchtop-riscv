@@ -188,7 +188,8 @@ td {
   }
 }
 
-.trap-timeline {
+.trap-timeline,
+.sbi-call-log {
   margin-bottom: 16px;
 }
 .timeline-controls,
