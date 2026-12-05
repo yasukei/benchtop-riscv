@@ -11,6 +11,8 @@ const handoffBudget = 10_000_000;
 const bootBudget = 100_000_000; // Includes firmware, Linux, and the shell round trip.
 const sliceAttempts = 250_000;
 const prompt = "\nbenchtop-riscv:# ";
+const supervisorTimerInterrupt = 5;
+const idleTimerInterruptLimit = 16; // More than twice the measured 7 per virtual second.
 
 function readWord(board: VirtBoard, address: number): number {
   const word = board.readWord(address);
@@ -28,7 +30,9 @@ function dtbTotalSize(board: VirtBoard, address: number): number {
   return totalsize;
 }
 
-it("boots the pinned RV32 guest and executes a shell command over UART", async ({ signal }) => {
+it("boots the pinned RV32 guest, idles, and executes a shell command over UART", async ({
+  signal,
+}) => {
   const images = readVirtImages(fixture);
   let transcript = "";
   let promptAttempts = 0;
@@ -118,6 +122,22 @@ it("boots the pinned RV32 guest and executes a shell command over UART", async (
 
   await runUntil(() => hart.waiting, "Linux idle WFI");
   expect(hart.privilege, "Linux idles in S-mode").toBe(1);
+
+  let idleTimerInterrupts = 0;
+  hart.connectObserver({
+    onTrapEntry(_epoch, _offset, interrupt, cause) {
+      if (interrupt && cause === supervisorTimerInterrupt) idleTimerInterrupts++;
+    },
+  });
+  const idleStart = board.attemptCount;
+  const idleStop = board.run(Number(board.virtualAttemptsPerSecond));
+  hart.connectObserver(undefined);
+  expect(idleStop.kind).toBe("budget");
+  expect(board.attemptCount - idleStart).toBe(board.virtualAttemptsPerSecond);
+  console.info(`Idle supervisor timer interrupts in one virtual second: ${idleTimerInterrupts}`);
+  expect(idleTimerInterrupts, "Idle supervisor timer interrupts per virtual second").toBeLessThan(
+    idleTimerInterruptLimit,
+  );
 
   const replyStart = transcript.length;
   const command = Buffer.from("echo a$((1+1))b\r");

@@ -19,6 +19,7 @@ Until 1.0.0, any release may break compatibility.
 
 ### Changed
 
+- The bundled Linux guest uses tickless idle, so an idle shell wakes the browser Worker far less often.
 - The browser keeps Linux guest timers in step with real time when the host can keep up. The Worker sleeps between idle guest deadlines to reduce host CPU use.
 - `wfi` waits for a locally enabled interrupt. The hart can skip idle attempts to the next device deadline within its run budget.
 

@@ -48,7 +48,9 @@ The [Buildroot defconfig](../../../scripts/linux-rv32/buildroot.defconfig) build
 RV32IMA/ILP32 toolchain, OpenSBI generic `fw_dynamic`, a
 [Linux kernel](../../../scripts/linux-rv32/linux.config) with compressed instructions
 and floating point disabled, and a statically linked [BusyBox
-initramfs](../../../scripts/linux-rv32/busybox.config). Buildroot uses
+initramfs](../../../scripts/linux-rv32/busybox.config). Linux uses tickless idle
+(`CONFIG_NO_HZ_IDLE=y`) to stop the periodic timer tick while idle. The running
+tick rate stays at 250 Hz (`CONFIG_HZ=250`). Buildroot uses
 `BR2_REPRODUCIBLE=y` and `SOURCE_DATE_EPOCH=1776805436`. The script checks executable
 code in `vmlinux`, the kernel vDSO, `fw_dynamic.elf` and every ELF in the generated
 initramfs. The disassembly check excludes the data fields in Linux's boot header,
@@ -57,9 +59,7 @@ The script stores each raw image with `gzip -n -9` to omit the original filename
 and modification time. The pinned container fixes the gzip OS byte to Unix.
 
 Two fresh container builds with independent toolchains produced byte-identical gzip
-images and firmware footprints. Packaging their source trees with the same release
-recipe produced byte-identical corresponding source archives. A fresh rebuild
-using the release archive reproduced all five artifacts.
+images, firmware footprints and corresponding source archives for this fixture.
 
 ## Omitted build-tool downloads
 
@@ -113,13 +113,13 @@ so the TLB entry size comes from the actual structure layout.
 | File                      |  Raw bytes |  Stored bytes |
 | ------------------------- | ---------: | ------------: |
 | `fw_dynamic.bin.gz`       |    268,752 |        98,464 |
-| `Image.gz`                | 21,485,392 |     1,826,767 |
+| `Image.gz`                | 21,490,696 |     1,832,061 |
 | `rootfs.cpio.gz`          |    388,096 |       207,271 |
 | `firmware-footprint.json` |          — |           117 |
 | `SHA256SUMS`              |          — |           330 |
-| **Total**                 |            | **2,132,949** |
+| **Total**                 |            | **2,138,243** |
 
-The corresponding source archive is 166,768,049 bytes (159.04 MiB),
+The corresponding source archive is 166,769,539 bytes (159.04 MiB),
 within the 250 MiB Pages limit in [ADR 0009](../../../docs/adr/0009-linux-guest-image-distribution.md).
 
-[source]: https://github.com/yasukei/benchtop-riscv-guest-sources/releases/download/linux-rv32-2026.02.1-1/linux-rv32-2026.02.1-1-corr-src.tar.gz
+[source]: https://github.com/yasukei/benchtop-riscv-guest-sources/releases/download/linux-rv32-2026.02.1-2/linux-rv32-2026.02.1-2-corr-src.tar.gz
