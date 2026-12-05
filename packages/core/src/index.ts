@@ -9,7 +9,22 @@ export type {
   LevelInterruptLine,
   TimeSource,
 } from "./interrupts.js";
-export type { HartObserver, Privilege, TrapReturnInstruction } from "./observation.js";
+export {
+  allObservationMask,
+  defaultObservationMask,
+  ObservationKind,
+  observationKinds,
+} from "./observation.js";
+export type {
+  HartObserver,
+  ObservationArming,
+  ObservationBatch,
+  ObservationDropCounts,
+  ObservationEvent,
+  ObservationGap,
+  Privilege,
+  TrapReturnInstruction,
+} from "./observation.js";
 export type { StopReason } from "./stop-reason.js";
 export type {
   MachineState,

@@ -1,8 +1,10 @@
+import { defaultObservationMask } from "@benchtop-riscv/core";
 import type { MachineState, MachineStatus, UiToMachineMessage } from "@benchtop-riscv/core";
 import { describe, expect, it, vi } from "vitest";
 import type { ClientEvent } from "./machine-client.js";
 import type { LinuxBoot } from "./linux-images.js";
 import { fetchLinuxImages } from "./linux-images.js";
+import { ObservationHistory } from "./observation/history.js";
 import { controlsFor, describeStatus, formatHex, registerRows, Workbench } from "./workbench.js";
 
 vi.mock("./linux-images.js", () => ({ fetchLinuxImages: vi.fn() }));
@@ -24,7 +26,9 @@ function setup() {
   const send = vi.fn<(message: UiToMachineMessage) => void>();
   const unsubscribe = vi.fn();
   let lastRequestId = 0;
+  const observation = new ObservationHistory();
   const workbench = new Workbench({
+    getObservation: () => observation.snapshot(),
     allocateRequestId: () => ++lastRequestId,
     send,
     subscribe: (listener) => {
@@ -33,7 +37,11 @@ function setup() {
     },
   });
   const disconnect = workbench.connect();
-  const emit = (event: ClientEvent) => receive(event);
+  const emit = (event: ClientEvent) => {
+    if (event.type === "state" && !observation.accept(event.observation, event.observationArming))
+      return;
+    receive(event);
+  };
   emit({ type: "ready", isa: "rv32i" });
   const requestId = () => {
     const message = send.mock.lastCall?.[0];
@@ -41,7 +49,12 @@ function setup() {
     return message.requestId;
   };
   const snapshot = (overrides: Partial<MachineState> = {}, id?: number) =>
-    emit({ type: "state", ...state(overrides), ...(id === undefined ? {} : { requestId: id }) });
+    emit({
+      type: "state",
+      ...state(overrides),
+      observation: { generation: 0, entries: [], dropped: {}, nextSequence: 0n },
+      ...(id === undefined ? {} : { requestId: id }),
+    });
   const reply = (overrides?: Partial<MachineState>) => snapshot(overrides, requestId());
   const file = { name: "add.elf", arrayBuffer: async () => new ArrayBuffer(8) };
   return { workbench, emit, snapshot, reply, requestId, send, disconnect, unsubscribe, file };
@@ -464,4 +477,29 @@ describe("Linux controls", () => {
       controls: { load: false, reset: false },
     });
   });
+});
+
+it("matches observation replies independently of workbench commands", () => {
+  const { workbench, emit, snapshot, send, requestId } = setup();
+  snapshot();
+  workbench.command("step");
+  const stepRequest = requestId();
+  const armingRequest = workbench.setObservationMask(0);
+  expect(send).toHaveBeenLastCalledWith({
+    type: "setObservationMask",
+    requestId: armingRequest,
+    mask: 0,
+  });
+  expect(armingRequest).not.toBe(stepRequest);
+  emit({
+    type: "state",
+    ...state(),
+    requestId: armingRequest,
+    observation: { generation: 0, entries: [], dropped: {}, nextSequence: 0n },
+    observationArming: { mask: 0, changedMask: defaultObservationMask, sequence: 0n },
+  });
+  expect(workbench.getObservation().mask).toBe(0);
+  expect(workbench.getSnapshot().controls.step).toBe(false);
+  snapshot({ status: "paused" }, stepRequest);
+  expect(workbench.getSnapshot().controls.step).toBe(true);
 });

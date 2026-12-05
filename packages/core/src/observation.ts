@@ -63,3 +63,84 @@ export interface HartObserver {
   /** Reports the resumed PC before any interrupt entry or instruction fetch. */
   onWfiWake?(epoch: bigint, offset: number, privilege: Privilege, pc: number): void;
 }
+
+/** Kind indices are also the bit positions in an armed mask. */
+export const ObservationKind = {
+  TrapEntry: 0,
+  TrapReturn: 1,
+  SatpWrite: 2,
+  WfiWait: 3,
+  WfiWake: 4,
+} as const;
+export type ObservationKind = (typeof ObservationKind)[keyof typeof ObservationKind];
+
+export const observationKinds: readonly ObservationKind[] = Object.values(ObservationKind);
+export const allObservationMask = (1 << observationKinds.length) - 1;
+export const defaultObservationMask = allObservationMask;
+
+export type ObservationDropCounts = Readonly<Partial<Record<ObservationKind, bigint>>>;
+
+interface EventHeader {
+  readonly sequence: bigint;
+  readonly attempt: bigint;
+}
+
+export type ObservationEvent = EventHeader &
+  (
+    | {
+        readonly kind: typeof ObservationKind.TrapEntry;
+        readonly interrupt: boolean;
+        readonly cause: number;
+        readonly tval: number;
+        readonly epc: number;
+        readonly previousPrivilege: Privilege;
+        readonly privilege: Privilege;
+        readonly satp: number;
+        readonly sscratch: number;
+        /** Raw a0–a7 words, present for ecalls. */
+        readonly args?: readonly number[];
+      }
+    | {
+        readonly kind: typeof ObservationKind.TrapReturn;
+        readonly instruction: TrapReturnInstruction;
+        readonly previousPrivilege: Privilege;
+        readonly privilege: Privilege;
+        readonly pc: number;
+        readonly satp: number;
+        readonly sscratch: number;
+        readonly a0: number;
+        readonly a1: number;
+      }
+    | {
+        readonly kind: typeof ObservationKind.SatpWrite;
+        readonly privilege: Privilege;
+        readonly oldValue: number;
+        readonly newValue: number;
+      }
+    | {
+        readonly kind: typeof ObservationKind.WfiWait | typeof ObservationKind.WfiWake;
+        readonly privilege: Privilege;
+        readonly pc: number;
+      }
+  );
+
+export interface ObservationGap {
+  readonly kind: "gap";
+  readonly firstSequence: bigint;
+  readonly lastSequence: bigint;
+  readonly dropped: ObservationDropCounts;
+}
+
+export interface ObservationBatch {
+  readonly generation: number;
+  readonly entries: readonly (ObservationEvent | ObservationGap)[];
+  readonly dropped: ObservationDropCounts;
+  readonly nextSequence: bigint;
+}
+
+export interface ObservationArming {
+  readonly mask: number;
+  readonly changedMask: number;
+  /** Apply after the accompanying batch and before the event at this sequence. */
+  readonly sequence: bigint;
+}

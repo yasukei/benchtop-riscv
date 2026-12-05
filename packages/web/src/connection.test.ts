@@ -13,6 +13,7 @@ describe("nextConnection", () => {
   const machineEvents: ClientEvent[] = [
     {
       type: "state",
+      observation: { generation: 1, entries: [], dropped: {}, nextSequence: 0n },
       status: "loaded",
       pc: 0x8000_0000,
       x: Array(32).fill(0),

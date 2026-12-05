@@ -1,4 +1,4 @@
-import { MachineInterrupt } from "@benchtop-riscv/core";
+import { defaultObservationMask, MachineInterrupt, ObservationKind } from "@benchtop-riscv/core";
 import type { MachineToUiMessage, StopReason, UiToMachineMessage } from "@benchtop-riscv/core";
 import * as machine from "@benchtop-riscv/machine";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -135,6 +135,7 @@ describe("createWorkerHost", () => {
     expect(state()).toEqual({
       type: "state",
       requestId: 1,
+      observation: { generation: 1, entries: [], dropped: {}, nextSequence: 0n },
       status: "loaded",
       pc: base,
       x: Array(32).fill(0),
@@ -407,6 +408,7 @@ describe("createWorkerHost", () => {
     expect(state()).toEqual({
       type: "state",
       requestId: message.requestId,
+      observation: { generation: 0, entries: [], dropped: {}, nextSequence: 0n },
       status: "empty",
       pc: 0,
       x: Array(32).fill(0),
@@ -547,7 +549,11 @@ describe("Worker virt board", () => {
     host.handle({ type: "run", requestId: 3 });
     host.handle({ type: "reset", requestId: 6 });
     scheduler.tick();
-    expect(state()).toEqual({ ...first, requestId: 6 });
+    expect(state()).toEqual({
+      ...first,
+      requestId: 6,
+      observation: { ...first.observation, generation: 2 },
+    });
     expect(board.hart.instret).toBe(0);
     expect(load).toHaveBeenCalledTimes(2);
     expect(load.mock.calls[1]![0]).toBe(load.mock.calls[0]![0]);
@@ -1132,4 +1138,145 @@ describe("Worker virt board pacing", () => {
     expect(board.attemptCount).toBe(20_000n);
     expect(scheduler.nextTimer?.at).toBeCloseTo(10_000.1, 10);
   });
+});
+
+describe("Worker observation", () => {
+  const ecall = 0x00000073;
+  const trapMask = 1 << ObservationKind.TrapEntry;
+
+  it("arms the default mask for the first slice and batches records with periodic state", () => {
+    const { host, posted, scheduler, load, state } = setup();
+    // Write satp, then ecall with the default mtvec at zero.
+    load(makeElf({ words: [0x18001073, ecall] }));
+    host.handle({ type: "run", requestId: 10 });
+    const before = posted.length;
+    expect(state().observation.entries).toEqual([]);
+    scheduler.tick(99);
+    expect(posted).toHaveLength(before);
+    scheduler.tick(1);
+    const batch = state();
+    expect(batch).not.toHaveProperty("requestId");
+    expect(batch.observation.entries.slice(0, 2)).toMatchObject([
+      { kind: ObservationKind.SatpWrite, sequence: 0n, attempt: 0n },
+      { kind: ObservationKind.TrapEntry, sequence: 1n, attempt: 1n, cause: 11 },
+    ]);
+    expect(batch.observation.nextSequence).toBeGreaterThan(2n);
+    expect(batch.observation.dropped[ObservationKind.TrapEntry]).toBeGreaterThan(0n);
+  });
+
+  it("drains the old mask before acknowledging a change and keeps it across pause and reset", () => {
+    const { host, load, state, scheduler } = setup();
+    load(makeElf({ words: [ecall] }));
+    host.handle({ type: "run", requestId: 2 });
+    scheduler.tick(1);
+    host.handle({
+      type: "setObservationMask",
+      requestId: 3,
+      mask: defaultObservationMask & ~trapMask,
+    });
+    const disabled = state();
+    expect(disabled).toMatchObject({
+      requestId: 3,
+      observation: { generation: 1 },
+      observationArming: {
+        mask: defaultObservationMask & ~trapMask,
+        changedMask: trapMask,
+        sequence: disabled.observation.nextSequence,
+      },
+    });
+    expect(disabled.observation.entries[0]).toMatchObject({ kind: ObservationKind.TrapEntry });
+    scheduler.tick(100);
+    expect(state().observation).toMatchObject({ generation: 1, entries: [], dropped: {} });
+    host.handle({ type: "pause", requestId: 4 });
+    expect(state().observation.generation).toBe(1);
+    host.handle({ type: "reset", requestId: 5 });
+    expect(state().observation).toEqual({
+      generation: 2,
+      entries: [],
+      dropped: {},
+      nextSequence: 0n,
+    });
+    host.handle({ type: "step", requestId: 6, count: 1 });
+    expect(state().observation.entries).toEqual([]);
+    host.handle({ type: "setObservationMask", requestId: 7, mask: defaultObservationMask });
+    expect(state().observationArming).toEqual({
+      mask: defaultObservationMask,
+      changedMask: trapMask,
+      sequence: 0n,
+    });
+    host.handle({ type: "step", requestId: 8, count: 1 });
+    expect(state().observation.entries).toMatchObject([
+      { kind: ObservationKind.TrapEntry, sequence: 0n },
+    ]);
+  });
+
+  it("carries the pre-boot mask onto a new board and clears observation only for accepted images", () => {
+    const { host, load, state } = setup();
+    const step = () => host.handle({ type: "step", requestId: 6, count: 2 });
+    const program = () => makeElf({ words: [0x18001073, ecall] });
+
+    host.handle({ type: "setObservationMask", requestId: 3, mask: 0 });
+    host.handle({ type: "setObservationMask", requestId: 4, mask: trapMask });
+    expect(state()).toMatchObject({ requestId: 4, observationArming: { mask: trapMask } });
+    host.handle(makeBoot([0x18001073, ecall]));
+    step();
+    expect(state().observation).toMatchObject({
+      generation: 1,
+      entries: [{ kind: ObservationKind.TrapEntry, sequence: 0n, attempt: 1n }],
+    });
+    load(new ArrayBuffer(0));
+    expect(state().observation).toEqual({
+      generation: 1,
+      entries: [],
+      dropped: {},
+      nextSequence: 1n,
+    });
+    load(program());
+    expect(state().observation).toEqual({
+      generation: 2,
+      entries: [],
+      dropped: {},
+      nextSequence: 0n,
+    });
+    step();
+    expect(state().observation.entries).toMatchObject([
+      { kind: ObservationKind.TrapEntry, sequence: 0n },
+    ]);
+    host.handle(makeBoot([ecall]));
+    expect(state().observation).toEqual({
+      generation: 3,
+      entries: [],
+      dropped: {},
+      nextSequence: 0n,
+    });
+  });
+});
+
+it("orders a real WFI wake before the interrupt entry in the same attempt", () => {
+  const constructor = machine.createVirtBoard;
+  const create = vi
+    .spyOn(machine, "createVirtBoard")
+    .mockImplementation((options) => constructor({ ...options, ramSize: 8 * 1024 * 1024 }));
+  const { host, state } = setup();
+  host.handle(
+    makeBoot([
+      0x30446073, // csrsi mie, 8
+      0x30046073, // csrsi mstatus, 8
+      0x10500073, // wfi
+      loop,
+    ]),
+  );
+  const board = create.mock.results[0]!.value;
+  const step = (count: number) => host.handle({ type: "step", requestId: 4, count });
+  step(3);
+  expect(state().observation.entries).toMatchObject([
+    { kind: ObservationKind.WfiWait, sequence: 0n },
+  ]);
+  const interrupt = board.hart.connectInterruptSource(() => {});
+  interrupt.setPending(MachineInterrupt.MSIP, true);
+  step(1);
+  expect(state().observation.entries).toMatchObject([
+    { kind: ObservationKind.WfiWake, sequence: 1n, attempt: 3n },
+    { kind: ObservationKind.TrapEntry, sequence: 2n, attempt: 3n, interrupt: true },
+  ]);
 });

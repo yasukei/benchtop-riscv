@@ -1,4 +1,4 @@
-import type { StopReason } from "@benchtop-riscv/core";
+import type { HartObserver, StopReason } from "@benchtop-riscv/core";
 import { Clint, Htif, PhysicalBus, Ram } from "@benchtop-riscv/devices";
 import { findSymbol } from "@benchtop-riscv/elf";
 import type { ElfFile } from "@benchtop-riscv/elf";
@@ -39,11 +39,12 @@ class TestBoardImpl implements TestBoard {
   private readonly clint: Clint;
   private htif: Htif | undefined;
 
-  constructor(ramSize: number) {
+  constructor(ramSize: number, observer: HartObserver | undefined) {
     this.ram = new Ram(ramBase, ramSize);
     const bus = new PhysicalBus();
     bus.map(ramBase, this.ram);
     this.hart = new Hart(bus, this.ram);
+    this.hart.connectObserver(observer);
     const interrupt = this.hart.connectInterruptSource(() => this.clint.updateTimerInterrupt());
     this.clint = new Clint(clintBase, attemptsPerTick, interrupt);
     bus.map(clintBase, this.clint);
@@ -131,6 +132,9 @@ class TestBoardImpl implements TestBoard {
 }
 
 /** Bare-metal board with RAM, a CLINT and optional ELF-symbol HTIF. */
-export function createTestBoard(options?: { ramSize?: number }): TestBoard {
-  return new TestBoardImpl(options?.ramSize ?? defaultRamSize);
+export function createTestBoard(options?: {
+  ramSize?: number;
+  observer?: HartObserver;
+}): TestBoard {
+  return new TestBoardImpl(options?.ramSize ?? defaultRamSize, options?.observer);
 }

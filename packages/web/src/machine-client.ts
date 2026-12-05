@@ -1,4 +1,5 @@
 import type { MachineToUiMessage, UiToMachineMessage } from "@benchtop-riscv/core";
+import { ObservationHistory } from "./observation/history.js";
 
 /** The small Worker surface used by the client, also implemented by test doubles. */
 export interface MachineWorker {
@@ -13,9 +14,16 @@ export type ClientEvent = MachineToUiMessage | { type: "connectionError" };
 /** Talks to the machine Worker and fans its messages out to subscribers. */
 export class MachineClient {
   private lastRequestId = 0;
+  private readonly observation = new ObservationHistory();
   private readonly listeners = new Set<(event: ClientEvent) => void>();
   private readonly onMessage: EventListener = (event) => {
-    this.emit((event as MessageEvent<MachineToUiMessage>).data);
+    const message = (event as MessageEvent<MachineToUiMessage>).data;
+    if (
+      message.type !== "state" ||
+      this.observation.accept(message.observation, message.observationArming)
+    ) {
+      this.emit(message);
+    }
   };
   private readonly onError: EventListener = () => {
     this.emit({ type: "connectionError" });
@@ -32,6 +40,10 @@ export class MachineClient {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  getObservation() {
+    return this.observation.snapshot();
   }
 
   /** Reserve an ID before posting so the caller can record the pending request. */

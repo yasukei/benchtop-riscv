@@ -121,7 +121,10 @@ export class Workbench {
   private view = this.createView();
 
   constructor(
-    private readonly client: Pick<MachineClient, "allocateRequestId" | "send" | "subscribe">,
+    private readonly client: Pick<
+      MachineClient,
+      "allocateRequestId" | "send" | "subscribe" | "getObservation"
+    >,
   ) {}
 
   getSnapshot = () => this.view;
@@ -193,6 +196,17 @@ export class Workbench {
       request.abort();
       if (this.bootRequest === request) this.bootRequest = undefined;
     }
+  }
+
+  getObservation() {
+    return this.client.getObservation();
+  }
+
+  setObservationMask(mask: number): number | undefined {
+    if (this.connection.state !== "ready") return;
+    const requestId = this.client.allocateRequestId();
+    this.client.send({ type: "setObservationMask", requestId, mask });
+    return requestId;
   }
 
   command(command: Command): void {
