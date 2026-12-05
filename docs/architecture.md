@@ -65,8 +65,9 @@ direction is enforced by dependency-cruiser (`.dependency-cruiser.js`); see
 - When the hart waits in `wfi`, the Worker sleeps until the host time for the next
   device deadline, then skips the idle attempts in one slice. Deadlines more than 60 seconds
   away use a checkpoint every 60 seconds. With no deadline, the Worker waits for a message.
-  Console input and pause cancel the sleep and advance the waiting guest to the current
-  allowance, up to the next device deadline, before applying the command.
+  Console input and pause cancel the sleep, advance idle attempts up to the current
+  allowance, and service elapsed deadlines before applying the command. If a deadline wakes
+  the hart, further guest execution waits for the next slice.
 - The test board runs at full speed.
 
 [ADR 0010](adr/0010-machine-observation.md) defines the M4 observation model for

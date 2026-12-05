@@ -773,17 +773,19 @@ describe("Worker virt board pacing", () => {
         if (fired.length < deadlines) interrupt.setDeadline(board.attemptCount + interval);
       });
       interrupt.setDeadline(start + interval);
+      const hostStart = 1.1; // Subtracting this from 4.1 loses a fraction of an attempt.
+      scheduler.time = hostStart;
       host.handle({ type: "run" });
+      scheduler.tick();
 
       for (let index = 1; index <= deadlines; index++) {
-        scheduler.tick();
         expect(board.waiting).toBe(true);
         expect(scheduler.tasks).toHaveLength(0);
         expect(fired).toHaveLength(index - 1);
         // Permit 0.01 ms of error in host time. The emulated deadline is exact.
-        expect(scheduler.nextTimer?.at).toBeCloseTo(index * duration, 2);
+        expect(scheduler.nextTimer?.at).toBeCloseTo(hostStart + index * duration, 2);
         scheduler.fireTimer();
-        expect(scheduler.time).toBeCloseTo(index * duration, 2);
+        expect(scheduler.time).toBeCloseTo(hostStart + index * duration, 2);
         expect(fired.at(-1)).toBe(start + BigInt(index) * interval);
         expect(board.hart.x[1]).toBe(index);
 
@@ -923,8 +925,8 @@ describe("Worker virt board pacing", () => {
     expect(fired).toHaveBeenCalledOnce();
   });
 
-  it("preserves the remaining timer duration across a pause", () => {
-    const { board, host, scheduler, state } = setupVirt([wfi, loop], 1);
+  it("preserves the remaining timer duration across a pause after a busy slice enters wfi", () => {
+    const { board, host, scheduler, state } = setupVirt([wfi, loop]);
     const start = board.attemptCount;
     const fired = vi.fn();
     const interrupt = board.hart.connectInterruptSource(fired);
@@ -932,6 +934,7 @@ describe("Worker virt board pacing", () => {
     host.handle({ type: "run" });
     scheduler.tick();
     expect(scheduler.nextTimer?.at).toBe(10_000);
+    expect(scheduler.tasks).toHaveLength(0);
 
     scheduler.time = 5_000;
     host.handle({ type: "pause" });
@@ -946,6 +949,90 @@ describe("Worker virt board pacing", () => {
     expect(fired).not.toHaveBeenCalled();
     scheduler.fireTimer();
     expect(fired).toHaveBeenCalledOnce();
+  });
+
+  it("synchronizes a waiting guest before its first queued slice runs", () => {
+    const { board, host, scheduler, state } = setupVirt([wfi, loop], 1);
+    const start = board.attemptCount;
+    host.handle({ type: "run" });
+    expect(scheduler.timers).toHaveLength(0);
+
+    scheduler.time = 50;
+    host.handle({ type: "pause" });
+    expect(state().status).toBe("paused");
+    expect(board.attemptCount).toBe(start + 50n * attemptsPerMs);
+    scheduler.tick();
+    expect(scheduler.tasks).toHaveLength(0);
+  });
+
+  it.each(["pause", "consoleInput"] as const)(
+    "services an elapsed device deadline before %s when the host timer is late",
+    (type) => {
+      const { board, host, run, scheduler, state } = setupVirt(
+        [0x30446073, wfi, increment, loop], // csrsi mie, 8 (locally enable MSIP)
+        2,
+      );
+      const deadline = board.attemptCount + 1_000n * attemptsPerMs;
+      const fired = vi.fn(() => interrupt.setPending(MachineInterrupt.MSIP, true));
+      const interrupt = board.hart.connectInterruptSource(fired);
+      interrupt.setDeadline(deadline);
+      const push = vi.spyOn(board, "pushInput").mockImplementation(() => {
+        expect(fired).toHaveBeenCalledOnce();
+        expect(board.attemptCount).toBe(deadline + 1n);
+        return 1;
+      });
+      host.handle({ type: "run" });
+      scheduler.tick();
+      const timer = scheduler.nextTimer!;
+      scheduler.time = 1_100;
+
+      if (type === "pause") host.handle({ type });
+      else host.handle({ type, bytes: Uint8Array.of(65) });
+      expect(fired).toHaveBeenCalledOnce();
+      expect(board.waiting).toBe(false);
+      expect(board.attemptCount).toBe(deadline + 1n);
+      expect(timer.canceled).toBe(true);
+      expect(run).toHaveBeenCalledOnce();
+      timer.task();
+      expect(run).toHaveBeenCalledOnce();
+
+      if (type === "pause") {
+        expect(state().status).toBe("paused");
+        expect(state().x[1]).toBe(1);
+      } else {
+        expect(push).not.toHaveBeenCalled();
+        scheduler.tick();
+        expect(push).toHaveBeenCalledOnce();
+      }
+    },
+  );
+
+  it("keeps advancing after elapsed deadlines that do not wake the hart", () => {
+    const { board, host, scheduler, state } = setupVirt([wfi, loop], 1);
+    const start = board.attemptCount;
+    const firstDeadline = start + 1_000n * attemptsPerMs;
+    const secondDeadline = firstDeadline + 10n;
+    const fired: bigint[] = [];
+    const interrupt = board.hart.connectInterruptSource(() => {
+      fired.push(board.attemptCount);
+      if (fired.length === 1) {
+        interrupt.setPending(MachineInterrupt.MSIP, true);
+        interrupt.setDeadline(secondDeadline);
+      } else {
+        interrupt.setPending(MachineInterrupt.MSIP, false);
+      }
+    });
+    interrupt.setDeadline(firstDeadline);
+    host.handle({ type: "run" });
+    scheduler.tick();
+    scheduler.time = 1_100;
+
+    host.handle({ type: "pause" });
+    expect(state().status).toBe("paused");
+    expect(fired).toEqual([firstDeadline, secondDeadline]);
+    expect(board.waiting).toBe(true);
+    expect(board.attemptCount).toBe(start + 1_100n * attemptsPerMs);
+    expect(scheduler.nextTimer).toBeUndefined();
   });
 
   const stopMessages = [

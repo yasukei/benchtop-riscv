@@ -22,11 +22,17 @@ const sleepHorizonMs = 60_000;
 
 interface Sleep {
   readonly wakeAt: number;
+  readonly wakeAttempt?: bigint;
   cancel?: () => void;
 }
 
 function earlier(left: bigint, right: bigint): bigint {
   return left < right ? left : right;
+}
+
+function waitingSliceEnd(allowed: bigint, deadline: bigint | undefined): bigint {
+  // A deadline is serviced at the start of its attempt.
+  return deadline !== undefined && deadline <= allowed ? deadline + 1n : allowed;
 }
 
 /** schedule must enqueue a later task, allowing incoming Worker messages between slices. */
@@ -157,14 +163,19 @@ export function createWorkerHost(
     }
   }
 
-  function allowance(board: VirtBoard, now: number, wakeAt?: number): bigint {
+  function allowance(board: VirtBoard, now: number, pendingSleep?: Sleep): bigint {
     const perMs = Number(board.virtualAttemptsPerSecond) / 1000;
-    if (wakeAt !== undefined) {
+    if (pendingSleep) {
       // Time spent deliberately asleep counts. Only excess lateness is dropped.
-      anchor.time += Math.max(0, now - wakeAt - maxBacklogMs);
+      anchor.time += Math.max(0, now - pendingSleep.wakeAt - maxBacklogMs);
     }
     const allowed = anchor.attempt + BigInt(Math.floor((now - anchor.time) * perMs));
-    if (wakeAt !== undefined) return allowed;
+    if (pendingSleep) {
+      const { wakeAt, wakeAttempt } = pendingSleep;
+      // Rounding the elapsed time can leave the allowance one attempt short.
+      if (wakeAttempt !== undefined && now >= wakeAt && allowed < wakeAttempt) return wakeAttempt;
+      return allowed;
+    }
 
     const limit = board.attemptCount + BigInt(maxBacklogMs * perMs);
     if (allowed <= limit) return allowed;
@@ -172,75 +183,85 @@ export function createWorkerHost(
     return limit;
   }
 
-  function waitForAttempts(gap: bigint, perMs: number, now: number): void {
+  function waitForAttempt(target: bigint, allowed: bigint, perMs: number, now: number): void {
     const horizon = BigInt(sleepHorizonMs * perMs);
-    const delayMs = Number(earlier(gap, horizon)) / perMs;
-    const pending: Sleep = { wakeAt: now + delayMs };
+    const gap = earlier(target - allowed, horizon);
+    const delayMs = Number(gap) / perMs;
+    const pending: Sleep = { wakeAt: now + delayMs, wakeAttempt: allowed + gap };
     sleep = pending;
     pending.cancel = scheduler.scheduleDelayed(() => {
       if (sleep !== pending || status !== "running") return;
       sleep = undefined;
-      runSlice(pending.wakeAt);
+      runSlice(pending);
     }, delayMs);
   }
 
-  function synchronizeSleepingGuest(): void {
-    if (!sleep || program?.kind !== "virt") return;
-    const { wakeAt } = sleep;
+  function planWaitingSlice(board: VirtBoard, now: number, allowed: bigint): number | undefined {
+    const deadline = board.nextDeadline;
+    if (deadline === undefined) {
+      sleep = { wakeAt: Infinity };
+      return;
+    }
+    const current = board.attemptCount;
+    const perMs = Number(board.virtualAttemptsPerSecond) / 1000;
+    const checkpoint = earlier(deadline, current + BigInt(sleepHorizonMs * perMs));
+    if (checkpoint > allowed) {
+      waitForAttempt(checkpoint, allowed, perMs, now);
+      return;
+    }
+    return Number(waitingSliceEnd(allowed, deadline) - current);
+  }
+
+  function synchronizeWaitingGuest(): void {
+    if (status !== "running" || program?.kind !== "virt") return;
+    const pending = sleep;
     cancelSleep();
 
     const board = program.board;
     if (!board.waiting) return;
-    const allowed = allowance(board, scheduler.now(), wakeAt);
-    const deadline = board.nextDeadline;
-    // Reach the first deadline at most. The next slice handles its interrupt
-    // and any instructions that follow it, with the usual execution budget.
-    const target = deadline === undefined ? allowed : earlier(allowed, deadline);
-    let remaining = target - board.attemptCount;
-    while (remaining > 0n && status === "running") {
-      const count = earlier(remaining, BigInt(Number.MAX_SAFE_INTEGER));
-      execute(Number(count), false);
-      remaining -= count;
+    const allowed = allowance(board, scheduler.now(), pending);
+    // Service elapsed deadlines before applying the command. Once the hart
+    // wakes, leave further guest execution to the next slice.
+    while (board.waiting && status === "running") {
+      const remaining = waitingSliceEnd(allowed, board.nextDeadline) - board.attemptCount;
+      if (remaining <= 0n) break;
+      execute(Number(earlier(remaining, BigInt(Number.MAX_SAFE_INTEGER))), false);
     }
   }
 
-  function runSlice(wakeAt?: number): void {
+  function runSlice(pendingSleep?: Sleep): void {
     let count = sliceBudget;
     let withInput = true;
-    if (program?.kind === "virt") {
-      const board = program.board;
+    const board = program?.kind === "virt" ? program.board : undefined;
+    const wasWaiting = board?.waiting;
+    if (board) {
       const now = scheduler.now();
-      const allowed = allowance(board, now, wakeAt);
+      const allowed = allowance(board, now, pendingSleep);
       const current = board.attemptCount;
-      const perMs = Number(board.virtualAttemptsPerSecond) / 1000;
-      if (tryInput && (board.waiting || current > allowed)) {
+      if (tryInput && (wasWaiting || current > allowed)) {
         // One attempt lets the hart see a UART interrupt without running a
         // full slice ahead of real time or polling a full FIFO while waiting.
         count = 1;
-      } else if (board.waiting) {
-        const deadline = board.nextDeadline;
-        if (deadline === undefined) {
-          sleep = { wakeAt: Infinity };
-          return;
-        }
-        const checkpoint = earlier(deadline, current + BigInt(sleepHorizonMs * perMs));
-        if (checkpoint > allowed) {
-          waitForAttempts(checkpoint - allowed, perMs, now);
-          return;
-        }
-        // The hart checks interrupts at the start of an attempt. Include the
-        // deadline attempt itself, then yield before executing a busy slice.
-        count = Number(earlier(allowed, deadline) - current + (deadline <= allowed ? 1n : 0n));
+      } else if (wasWaiting) {
+        const waitingBudget = planWaitingSlice(board, now, allowed);
+        if (waitingBudget === undefined) return;
+        count = waitingBudget;
         withInput = false;
       } else if (current > allowed) {
-        waitForAttempts(current - allowed, perMs, now);
+        waitForAttempt(current, allowed, Number(board.virtualAttemptsPerSecond) / 1000, now);
         return;
       }
     }
 
     execute(count, withInput);
     if (status !== "running" || scheduler.now() - lastStateAt >= stateIntervalMs) postState();
-    if (status === "running") scheduleSlice();
+    if (status !== "running") return;
+    if (!wasWaiting && board?.waiting && !tryInput) {
+      // A busy slice that reaches wfi can arm its sleep before yielding.
+      const now = scheduler.now();
+      if (planWaitingSlice(board, now, allowance(board, now)) === undefined) return;
+    }
+    scheduleSlice();
   }
 
   function scheduleSlice(): void {
@@ -306,14 +327,13 @@ export function createWorkerHost(
         }
         case "consoleInput":
           if (program?.kind === "virt" && message.bytes.length > 0) {
+            const wasRunning = status === "running";
             const wasSleeping = sleep !== undefined;
-            synchronizeSleepingGuest();
+            synchronizeWaitingGuest();
             input.push(message.bytes);
             tryInput = true;
-            if (wasSleeping) {
-              if (status === "running") scheduleSlice();
-              else postState();
-            }
+            if (wasSleeping && status === "running") scheduleSlice();
+            else if (wasRunning && status !== "running") postState();
           }
           return;
         case "run":
@@ -327,7 +347,7 @@ export function createWorkerHost(
           break;
         case "pause":
           if (status === "running") {
-            synchronizeSleepingGuest();
+            synchronizeWaitingGuest();
             generation++;
             if (status === "running") status = "paused";
           }
