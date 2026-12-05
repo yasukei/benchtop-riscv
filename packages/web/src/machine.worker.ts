@@ -11,6 +11,10 @@ const host = createWorkerHost((message) => postMessage(message), {
     tasks.push(task);
     channel.port2.postMessage(undefined);
   },
+  scheduleDelayed: (task, delayMs) => {
+    const timer = setTimeout(task, Math.ceil(delayMs));
+    return () => clearTimeout(timer);
+  },
   now: () => performance.now(),
 });
 

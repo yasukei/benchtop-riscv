@@ -57,7 +57,18 @@ direction is enforced by dependency-cruiser (`.dependency-cruiser.js`); see
   commands such as pause and posts state snapshots.
 - Emulated time follows the [virtual-time policy](adr/0003-virtual-time.md).
   Devices use the [attempt clock and interrupt deadlines](adr/0008-device-attempt-clock-and-interrupt-deadlines.md).
-  The Worker decides how many slices to run per real-time interval.
+
+- When the virt board runs, the Worker anchors the board's attempt count to the host's
+  monotonic clock. The board's virtual attempt rate determines how far the guest can run.
+  A busy guest runs in slices of up to 10,000 attempts and waits when it gets ahead.
+  The Worker caps catch-up work at 100 ms after a host stall and starts a new anchor on resume.
+- When the hart waits in `wfi`, the Worker sleeps until the host time for the next
+  device deadline, then skips the idle attempts in one slice. Deadlines more than 60 seconds
+  away use a checkpoint every 60 seconds. With no deadline, the Worker waits for a message.
+  Console input and pause cancel the sleep, advance idle attempts up to the current
+  allowance, and service elapsed deadlines before applying the command. If a deadline wakes
+  the hart, further guest execution waits for the next slice.
+- The test board runs at full speed.
 
 [ADR 0010](adr/0010-machine-observation.md) defines the M4 observation model for
 hart and device events, guest data capture and Worker batches.

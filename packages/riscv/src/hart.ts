@@ -129,6 +129,11 @@ export class Hart {
     this.timeSource = source;
   }
 
+  /** Counts elapsed instruction attempts, including time spent waiting. */
+  getAttemptCount(): bigint {
+    return this.attemptEpoch + BigInt(this.attemptOffset);
+  }
+
   get waiting(): boolean {
     return this.waitingForInterrupt;
   }
@@ -226,10 +231,6 @@ export class Hart {
   private countAttempt(): void {
     this.attemptOffset++;
     this.csrs.countAttempt();
-  }
-
-  private getAttemptCount(): bigint {
-    return this.attemptEpoch + BigInt(this.attemptOffset);
   }
 
   private updateDeadlineCheck(): void {
