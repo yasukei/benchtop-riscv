@@ -40,7 +40,7 @@ it("boots the pinned RV32 guest and executes a shell command over UART", async (
       transcript += String.fromCharCode(byte);
       if (promptAttempts === 0 && transcript.endsWith(prompt)) {
         // MMIO runs before the hart counts the instruction that sends this byte.
-        promptAttempts = Number(board.hart["getAttemptCount"]()) + 1;
+        promptAttempts = Number(board.hart.getAttemptCount()) + 1;
         promptMs = performance.now() - started;
       }
     },
@@ -66,12 +66,13 @@ it("boots the pinned RV32 guest and executes a shell command over UART", async (
   expect(hart.pc, `OpenSBI handoff within ${handoffBudget} attempts\n${transcript}`).toBe(
     nextAddress,
   );
-  expect(hart["privilege"], "OpenSBI enters S-mode at next_addr").toBe(1);
+  expect(hart.privilege, "OpenSBI enters S-mode at next_addr").toBe(1);
 
   // OpenSBI v1.7 include/sbi/sbi_scratch.h: mscratch points at sbi_scratch
   // outside M-mode. Take the pointer here, then read the fields after boot so a later
   // slice ending inside an SBI trap handler cannot affect which memory we inspect.
-  const scratch = hart["csrs"].mscratch;
+  const scratch = hart.debugReadCsr(0x340);
+  if (scratch === undefined) throw new Error("Missing mscratch CSR");
   const handedOffDtb = hart.x[11]! >>> 0;
   expect(handedOffDtb, "DTB passed in a1 stays in the reserved region").toBeGreaterThanOrEqual(
     dtbAddress,
@@ -116,7 +117,7 @@ it("boots the pinned RV32 guest and executes a shell command over UART", async (
   expect(Number(bannerSizeKiB)).toBe(Math.floor(firmwareSize / 1024));
 
   await runUntil(() => hart.waiting, "Linux idle WFI");
-  expect(hart["privilege"], "Linux idles in S-mode").toBe(1);
+  expect(hart.privilege, "Linux idles in S-mode").toBe(1);
 
   const replyStart = transcript.length;
   const command = Buffer.from("echo a$((1+1))b\r");

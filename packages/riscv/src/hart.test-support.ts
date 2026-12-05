@@ -58,6 +58,16 @@ export function program(words: readonly number[], direct = true, windowSize = 19
   return { hart, bus };
 }
 
+/** Copy all CSR state, including the mutable PMP arrays. */
+export function snapshotCsrs(hart: Hart) {
+  const csrs = hart["csrs"];
+  return {
+    ...csrs,
+    pmpConfig: csrs["pmpConfig"].slice(),
+    pmpAddress: csrs["pmpAddress"].slice(),
+  };
+}
+
 /** Read trap CSRs through guest instructions after checking the trap-entry state. */
 export function readTrapState(hart: Hart, bus: FakeBus) {
   const addresses = [0x341, 0x342, 0x343, 0x300];

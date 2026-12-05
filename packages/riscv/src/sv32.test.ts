@@ -2,7 +2,7 @@ import { BusError } from "@benchtop-riscv/core";
 import { describe, expect, it, vi } from "vitest";
 import { encodeI, encodeR, encodeS } from "./encoding.test-support.js";
 import { Hart } from "./hart.js";
-import { FakeBus } from "./hart.test-support.js";
+import { FakeBus, snapshotCsrs } from "./hart.test-support.js";
 
 const valid = 1;
 const read = 1 << 1;
@@ -325,6 +325,118 @@ describe("Sv32 debug translation", () => {
     bus.loads.length = 0;
 
     expect(hart.debugTranslate(code)).toBe(code);
+    expect(bus.loads).toEqual([]);
+  });
+});
+
+describe("virtual memory inspection", () => {
+  const nextPage = ((data & ~0xfff) >>> 0) + 0x1000;
+  const readStart = nextPage - 2;
+  const firstPhysical = dataPhysical & ~0xfff;
+
+  it.each([true, false])(
+    "reads across noncontiguous U pages from S-mode with direct RAM=%s",
+    (direct) => {
+      const { hart, bus, pte, enter } = fixture(execute, direct);
+      pte(dataPte, firstPhysical, valid | read | user);
+      pte(leafPte(dataTable, nextPage), sparePage, valid | read | user);
+      bus.bytes.set([0x11, 0x82], firstPhysical + 0xffe - bus.base);
+      bus.bytes.set([0x33, 0x44], sparePage - bus.base);
+      enter("S"); // SUM is clear.
+      const memory = bus.bytes.slice();
+      const csrs = snapshotCsrs(hart);
+      const attempts = hart.getAttemptCount();
+      const retired = hart.instret;
+      const buffer = new Uint8Array(6).fill(0xff);
+
+      expect(hart.debugReadVirtualMemory(readStart, buffer, 1)).toBe(0);
+      expect(buffer).toEqual(new Uint8Array(6).fill(0xff));
+      expect(hart.debugReadVirtualMemory(readStart, buffer.subarray(1, 5), 0)).toBe(4);
+      expect([...buffer]).toEqual([0xff, 0x11, 0x82, 0x33, 0x44, 0xff]);
+      expect(bus.bytes).toEqual(memory);
+      expect(bus.stores).toEqual([]);
+      expect({ ...hart["csrs"] }).toEqual(csrs);
+      expect(hart.pc).toBe(code);
+      expect(hart.privilege).toBe(1);
+      expect(hart.instret).toBe(retired);
+      expect(hart.getAttemptCount()).toBe(attempts);
+    },
+  );
+
+  it.each([
+    ["unmapped", 0, 0],
+    ["execute-only with MXR clear", sparePage, valid | execute | user],
+    ["supervisor-only", sparePage, valid | read],
+    ["outside RAM", unmappedPage, valid | read | user],
+  ] as const)("stops at a second page that is %s", (_name, target, flags) => {
+    const { hart, bus, pte, enter } = fixture();
+    pte(dataPte, firstPhysical, valid | read | user);
+    pte(leafPte(dataTable, nextPage), target, flags);
+    bus.bytes.set([0x11, 0x82], firstPhysical + 0xffe - bus.base);
+    enter("S");
+    bus.loads.length = 0;
+    const buffer = new Uint8Array(4).fill(0xff);
+
+    expect(hart.debugReadVirtualMemory(readStart, buffer, 0)).toBe(2);
+    expect([...buffer]).toEqual([0x11, 0x82, 0xff, 0xff]);
+    expect(bus.loads.every(({ kind }) => kind === "page-table")).toBe(true);
+    expect(bus.stores).toEqual([]);
+  });
+
+  it("leaves MMIO untouched when a readable PTE points to a device", () => {
+    const { hart, bus, pte, enter } = fixture();
+    const mmio = 0x1000_0000;
+    pte(dataPte, mmio, valid | read | user);
+    enter("S");
+    const load = bus.load.bind(bus);
+    const readDevice = vi.fn(() => 0x12);
+    vi.spyOn(bus, "load").mockImplementation((address, size, kind) => {
+      if (address >= mmio && address < mmio + 0x1000) {
+        if (kind === "page-table") throw new BusError(address, "load");
+        return readDevice();
+      }
+      return load(address, size, kind);
+    });
+    const buffer = new Uint8Array([0xff]);
+
+    expect(hart.debugReadVirtualMemory(data, buffer, 0)).toBe(0);
+    expect(buffer[0]).toBe(0xff);
+    expect(readDevice).not.toHaveBeenCalled();
+  });
+
+  it("uses SUM and MXR for supervisor inspection loads", () => {
+    const { hart, pte, enter } = fixture();
+    pte(dataPte, dataPhysical, valid | execute | user);
+    enter("S", sum | mxr);
+    const buffer = new Uint8Array(1);
+
+    expect(hart.debugReadVirtualMemory(data, buffer, 1)).toBe(1);
+    expect(buffer[0]).toBe(21);
+  });
+
+  it("rejects destination views that overlap RAM or registers", () => {
+    const bus = new FakeBus();
+    const hart = new Hart(bus, bus);
+    bus.bytes.set([1, 2, 3, 4, 5]);
+    const memory = bus.bytes.slice();
+
+    expect(hart.debugReadVirtualMemory(bus.base, bus.bytes.subarray(1, 5), 0)).toBe(0);
+    expect(hart.debugReadVirtualMemory(bus.base, new Uint8Array(hart.x.buffer, 4, 4), 0)).toBe(0);
+    expect(bus.bytes).toEqual(memory);
+    expect(hart.x[1]).toBe(0);
+    expect(bus.loads).toEqual([]);
+  });
+
+  it("reads physical RAM in Bare mode and stops at the end of the address space", () => {
+    const bus = new FakeBus(0xffff_fffe, 2);
+    const hart = new Hart(bus, bus);
+    bus.bytes.set([0x12, 0x34]);
+    const buffer = new Uint8Array(3).fill(0xff);
+
+    expect(hart.debugReadVirtualMemory(bus.base, new Uint8Array(0), 0)).toBe(0);
+    expect(hart.debugReadVirtualMemory(-1, buffer, 0)).toBe(0);
+    expect(hart.debugReadVirtualMemory(bus.base, buffer, 0)).toBe(2);
+    expect([...buffer]).toEqual([0x12, 0x34, 0xff]);
     expect(bus.loads).toEqual([]);
   });
 });
