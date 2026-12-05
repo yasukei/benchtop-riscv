@@ -1,0 +1,74 @@
+import type { cpuStateView } from "./workbench.js";
+
+export function Inspector({ cpu }: { cpu: ReturnType<typeof cpuStateView> }) {
+  return (
+    <section aria-labelledby="inspector-heading" className="panel inspector">
+      <h2 id="inspector-heading">Inspector</h2>
+      <details open>
+        <summary>CPU state</summary>
+        {cpu ? (
+          <>
+            <dl className="cpu-state">
+              <div>
+                <dt>Privilege mode</dt>
+                <dd>
+                  <strong>{cpu.mode.name}</strong>
+                  <p>{cpu.mode.explanation}</p>
+                </dd>
+              </div>
+              {cpu.layer && (
+                <div>
+                  <dt>Software layer</dt>
+                  <dd>
+                    <strong>{cpu.layer.name}</strong>
+                    <p>{cpu.layer.explanation}</p>
+                  </dd>
+                </div>
+              )}
+              {cpu.activity && (
+                <div>
+                  <dt>Activity</dt>
+                  <dd>
+                    <strong>{cpu.activity.name}</strong>
+                    <p>{cpu.activity.explanation}</p>
+                  </dd>
+                </div>
+              )}
+              <div>
+                <dt>Instruction attempts</dt>
+                <dd>
+                  <code>{cpu.attemptCount}</code>
+                </dd>
+              </div>
+            </dl>
+            <table aria-label="Control and status registers">
+              <thead>
+                <tr>
+                  <th scope="col">CSR</th>
+                  <th scope="col">Hex value</th>
+                  <th scope="col">Meaning</th>
+                </tr>
+              </thead>
+              <tbody>
+                {cpu.csrs.map((csr) => (
+                  <tr key={csr.name}>
+                    <th scope="row">{csr.name}</th>
+                    <td>
+                      <code>{csr.value}</code>
+                    </td>
+                    <td>
+                      {csr.decoded && <strong>{csr.decoded}</strong>}
+                      {csr.explanation}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
+        ) : (
+          <p>Load an ELF or boot Linux to inspect the CPU.</p>
+        )}
+      </details>
+    </section>
+  );
+}

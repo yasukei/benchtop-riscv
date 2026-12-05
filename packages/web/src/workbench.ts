@@ -1,9 +1,16 @@
-import type { MachineState, MachineStatus, MachineToUiMessage } from "@benchtop-riscv/core";
+import type {
+  CpuCsr,
+  CpuSnapshot,
+  MachineState,
+  MachineStatus,
+  MachineToUiMessage,
+} from "@benchtop-riscv/core";
 import { disassemble } from "@benchtop-riscv/riscv";
 import { nextConnection, type Connection } from "./connection.js";
 import { GuestConsole } from "./guest-console.js";
 import { fetchLinuxImages } from "./linux-images.js";
 import type { ClientEvent, MachineClient } from "./machine-client.js";
+import { csrExplanations, decodeCsr, describeCpu } from "./observation/cpu-state.js";
 
 export type Command = "run" | "pause" | "step" | "reset";
 
@@ -30,6 +37,25 @@ export function controlsFor(
 
 export function formatHex(value: number): string {
   return `0x${(value >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+const cpuCsrNames = Object.keys(csrExplanations) as CpuCsr[];
+
+export function cpuStateView(cpu: CpuSnapshot | undefined) {
+  if (!cpu) return undefined;
+  return {
+    ...describeCpu(cpu),
+    attemptCount: cpu.attemptCount.toString(),
+    csrs: cpuCsrNames.map((name) => {
+      const value = cpu.csrs[name];
+      return {
+        name,
+        value: value === undefined ? "—" : formatHex(value),
+        decoded: value === undefined ? undefined : decodeCsr(name, value),
+        explanation: csrExplanations[name],
+      };
+    }),
+  };
 }
 
 const abiNames = [
@@ -306,6 +332,7 @@ export class Workbench {
         !!this.program,
       ),
       registers: registerRows(state, this.previous),
+      cpu: cpuStateView(state?.cpu),
       instruction:
         state && state.status !== "empty"
           ? `${formatHex(state.pc)}: ${state.instruction === undefined ? "unavailable" : `${formatHex(state.instruction)}  ${disassemble(state.instruction, state.pc)}`}`

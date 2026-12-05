@@ -1,4 +1,6 @@
+import { cpuCsrAddresses } from "@benchtop-riscv/core";
 import type {
+  CpuSnapshot,
   MachineStatus,
   MachineToUiMessage,
   ObservationArming,
@@ -15,6 +17,20 @@ import { ObservationRecorder } from "./observation/recorder.js";
 type LoadedProgram =
   | { kind: "test"; board: TestBoard; elf: ElfFile }
   | { kind: "virt"; board: VirtBoard; images: VirtBootImages };
+
+function inspectCpu(program: LoadedProgram): CpuSnapshot {
+  const { hart } = program.board;
+  const csrs = Object.fromEntries(
+    Object.entries(cpuCsrAddresses).map(([name, address]) => [name, hart.debugReadCsr(address)]),
+  ) as CpuSnapshot["csrs"];
+  return {
+    board: program.kind,
+    privilege: hart.privilege,
+    waiting: hart.waiting,
+    attemptCount: hart.getAttemptCount(),
+    csrs,
+  };
+}
 
 /** The ISA the machine implements; it grows with the milestones. */
 export const supportedIsa = "rv32ima";
@@ -59,6 +75,7 @@ export function createWorkerHost(
   let generation = 0;
   const recorder = new ObservationRecorder();
   let lastStateAt = -Infinity;
+  let lastWaiting: boolean | undefined;
   let anchor = { time: 0, attempt: 0n };
   let sleep: Sleep | undefined;
   let tryInput = false;
@@ -82,6 +99,7 @@ export function createWorkerHost(
   function postState(requestId?: number, observationArming?: ObservationArming): void {
     const board = program?.board;
     const hart = board?.hart;
+    const cpu = program && inspectCpu(program);
     post({
       type: "state",
       ...(requestId === undefined ? {} : { requestId }),
@@ -89,12 +107,14 @@ export function createWorkerHost(
       pc: hart?.pc ?? 0,
       x: hart ? Array.from(hart.x) : Array<number>(32).fill(0),
       instret: hart?.instret ?? 0,
+      cpu,
       instruction: board ? inspectInstruction(board) : undefined,
       stopReason,
       observation: recorder.drain(generation),
       ...(observationArming === undefined ? {} : { observationArming }),
     });
     lastStateAt = scheduler.now();
+    lastWaiting = cpu?.waiting;
   }
 
   function recordFault(error: unknown): void {
@@ -264,7 +284,15 @@ export function createWorkerHost(
     }
 
     execute(count, withInput);
-    if (status !== "running" || scheduler.now() - lastStateAt >= stateIntervalMs) postState();
+    // Report WFI transitions even within the snapshot interval. A sleeping guest
+    // may have no deadline that would bring the Worker back to post its state.
+    if (
+      status !== "running" ||
+      program?.board.hart.waiting !== lastWaiting ||
+      scheduler.now() - lastStateAt >= stateIntervalMs
+    ) {
+      postState();
+    }
     if (status !== "running") return;
     if (!wasWaiting && board?.waiting && !tryInput) {
       // A busy slice that reaches wfi can arm its sleep before yielding.

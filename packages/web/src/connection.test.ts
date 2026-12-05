@@ -18,6 +18,7 @@ describe("nextConnection", () => {
       pc: 0x8000_0000,
       x: Array(32).fill(0),
       instret: 0,
+      cpu: undefined,
       instruction: undefined,
       stopReason: undefined,
     },
