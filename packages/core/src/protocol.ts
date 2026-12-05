@@ -15,26 +15,28 @@ export interface MachineState {
   stopReason: StopReason | undefined;
 }
 
-/** Sent by the UI to the machine Worker. */
+/** Sent by the UI to the machine Worker. Commands that reply with state carry a request ID. */
 export type UiToMachineMessage =
   | { type: "hello" }
-  | { type: "load"; name: string; image: ArrayBuffer }
+  | { type: "load"; requestId: number; name: string; image: ArrayBuffer }
   | {
       type: "boot";
+      requestId: number;
       firmware: { format: "raw" | "elf"; image: ArrayBuffer; runtimeSize: number };
       kernel: ArrayBuffer;
       initramfs: ArrayBuffer;
       bootargs: string;
     }
   | { type: "consoleInput"; bytes: Uint8Array }
-  | { type: "run" }
-  | { type: "pause" }
-  | { type: "step"; count: number }
-  | { type: "reset" };
+  | { type: "run"; requestId: number }
+  | { type: "pause"; requestId: number }
+  | { type: "step"; requestId: number; count: number }
+  | { type: "reset"; requestId: number };
 
 /** Sent by the machine Worker to the UI. */
 export type MachineToUiMessage =
   | { type: "ready"; isa: string }
-  | ({ type: "state" } & MachineState)
+  // Only a direct reply to a command carries its request ID.
+  | ({ type: "state"; requestId?: number } & MachineState)
   | { type: "consoleOutput"; bytes: Uint8Array }
-  | { type: "loadError"; code: string; message: string };
+  | { type: "loadError"; requestId: number; code: string; message: string };

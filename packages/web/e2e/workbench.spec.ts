@@ -157,6 +157,56 @@ test("shows a Reset fault and allows a retry", async ({ page }) => {
   await expect(status).toHaveText("loaded");
 });
 
+test("keeps ELF loading disabled until Reset replies after a slice halts", async ({ page }) => {
+  await page.route("**/assets/machine.worker-*.js", async (route) => {
+    const response = await route.fetch();
+    const delayReset = `
+      let resetId;
+      addEventListener("message", ({ data }) => {
+        if (data.type === "reset") resetId = data.requestId;
+      });
+      const send = self.postMessage.bind(self);
+      self.postMessage = (message) => {
+        if (message.type === "state" && resetId !== undefined && message.requestId === resetId) {
+          const { requestId, ...snapshot } = message;
+          self.releaseReset = () => send(message);
+          send({ ...snapshot, status: "halted", stopReason: { kind: "halt", exitCode: 0 } });
+        } else {
+          send(message);
+        }
+      };
+    `;
+    await route.fulfill({ response, body: delayReset + (await response.text()) });
+  });
+
+  await page.goto("./");
+  const input = page.getByLabel("ELF file", { exact: true });
+  const status = page.getByLabel("Execution status");
+  const reset = page.getByRole("button", { name: "Reset", exact: true });
+  const fileName = page.getByLabel("Loaded file");
+  await expect(input).toBeEnabled();
+  await input.setInputFiles(fixture);
+  await expect(fileName).toHaveText("rv32ui-p-add");
+
+  await reset.click();
+  await expect(status).toHaveText("halted · exit code 0 (pass)");
+  await expect(input).toBeDisabled();
+  await expect(reset).toBeDisabled();
+  await expect(fileName).toHaveText("rv32ui-p-add");
+
+  const [worker] = page.workers();
+  if (!worker) throw new Error("Machine Worker is missing");
+  await worker.evaluate(() => Reflect.get(globalThis, "releaseReset")());
+  await expect(status).toHaveText("loaded");
+  await expect(input).toBeEnabled();
+  await input.setInputFiles({
+    name: "replacement.elf",
+    mimeType: "application/octet-stream",
+    buffer: await readFile(fixture),
+  });
+  await expect(fileName).toHaveText("replacement.elf");
+});
+
 test("pauses a running program and resets it", async ({ page }) => {
   // Derive an endless program from the recorded fixture by replacing its entry
   // instruction with jal zero,0. No generated guest binary is stored in the repo.

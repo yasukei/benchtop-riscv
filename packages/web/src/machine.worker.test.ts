@@ -66,16 +66,16 @@ it("runs and handles an incoming pause without timer callbacks", async () => {
   if (!listener) throw new Error("Worker did not register a message listener");
   const send = (data: UiToMachineMessage) => listener(new MessageEvent("message", { data }));
 
-  send({ type: "load", name: "loop.elf", image: loopImage() });
+  send({ type: "load", requestId: 1, name: "loop.elf", image: loopImage() });
   expect(posted.at(-1)).toMatchObject({ type: "state", status: "loaded" });
 
-  send({ type: "run" });
+  send({ type: "run", requestId: 3 });
   expect(posted.at(-1)).toMatchObject({ type: "state", status: "running", instret: 0 });
   expect(deliveries).toHaveLength(1);
   deliverSlice();
   expect(deliveries).toHaveLength(1);
 
-  send({ type: "pause" });
+  send({ type: "pause", requestId: 4 });
   const paused = posted.at(-1);
   expect(paused).toMatchObject({
     type: "state",
@@ -89,7 +89,7 @@ it("runs and handles an incoming pause without timer callbacks", async () => {
   expect(deliveries).toHaveLength(0);
   posted.length = 0;
   // Pausing again posts a fresh state while the Worker is already paused.
-  send({ type: "pause" });
-  expect(posted.at(-1)).toEqual(paused);
+  send({ type: "pause", requestId: 7 });
+  expect(posted.at(-1)).toEqual({ ...paused, requestId: 7 });
   expect(vi.getTimerCount()).toBe(0);
 });

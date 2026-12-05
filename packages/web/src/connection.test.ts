@@ -20,7 +20,7 @@ describe("nextConnection", () => {
       instruction: undefined,
       stopReason: undefined,
     },
-    { type: "loadError", code: "truncated", message: "Truncated image" },
+    { type: "loadError", requestId: 1, code: "truncated", message: "Truncated image" },
     { type: "consoleOutput", bytes: Uint8Array.of(65) },
   ];
   it.each(machineEvents)("keeps the connection status on $type", (event) => {

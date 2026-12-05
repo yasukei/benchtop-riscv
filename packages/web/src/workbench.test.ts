@@ -23,7 +23,9 @@ function setup() {
   let receive: (event: ClientEvent) => void = () => {};
   const send = vi.fn<(message: UiToMachineMessage) => void>();
   const unsubscribe = vi.fn();
+  let lastRequestId = 0;
   const workbench = new Workbench({
+    allocateRequestId: () => ++lastRequestId,
     send,
     subscribe: (listener) => {
       receive = listener;
@@ -33,10 +35,16 @@ function setup() {
   const disconnect = workbench.connect();
   const emit = (event: ClientEvent) => receive(event);
   emit({ type: "ready", isa: "rv32i" });
-  const snapshot = (overrides: Partial<MachineState> = {}) =>
-    emit({ type: "state", ...state(overrides) });
+  const requestId = () => {
+    const message = send.mock.lastCall?.[0];
+    if (!message || !("requestId" in message)) throw new Error("Expected a Worker request");
+    return message.requestId;
+  };
+  const snapshot = (overrides: Partial<MachineState> = {}, id?: number) =>
+    emit({ type: "state", ...state(overrides), ...(id === undefined ? {} : { requestId: id }) });
+  const reply = (overrides?: Partial<MachineState>) => snapshot(overrides, requestId());
   const file = { name: "add.elf", arrayBuffer: async () => new ArrayBuffer(8) };
-  return { workbench, emit, snapshot, send, disconnect, unsubscribe, file };
+  return { workbench, emit, snapshot, reply, requestId, send, disconnect, unsubscribe, file };
 }
 
 describe("enabling rules", () => {
@@ -118,18 +126,19 @@ describe("Workbench", () => {
   });
 
   it("loads a file, waits for acknowledgement and sends only applicable commands", async () => {
-    const { workbench, file, send, snapshot } = setup();
+    const { workbench, file, send, reply, requestId } = setup();
     workbench.command("run");
     expect(send.mock.calls).toEqual([[{ type: "hello" }]]);
     await workbench.loadFile(file);
     expect(send).toHaveBeenLastCalledWith({
       type: "load",
+      requestId: requestId(),
       name: "add.elf",
       image: expect.any(ArrayBuffer),
     });
     expect(workbench.getSnapshot().loading).toBe(true);
     expect(workbench.getSnapshot().controls.step).toBe(false);
-    snapshot();
+    reply();
     expect(workbench.getSnapshot()).toMatchObject({
       fileName: "add.elf",
       loading: false,
@@ -138,27 +147,62 @@ describe("Workbench", () => {
     workbench.command("step");
     workbench.command("step");
     expect(send.mock.calls.filter(([message]) => message.type === "step")).toHaveLength(1);
-    expect(send).toHaveBeenLastCalledWith({ type: "step", count: 1 });
-    snapshot({ status: "paused", pc: 0x8000_0004, instret: 1 });
+    expect(send).toHaveBeenLastCalledWith({ type: "step", requestId: requestId(), count: 1 });
+    reply({ status: "paused", pc: 0x8000_0004, instret: 1 });
     expect(workbench.getSnapshot().registers[0]?.changed).toBe(true);
     workbench.command("run");
-    expect(send).toHaveBeenLastCalledWith({ type: "run" });
-    snapshot({ status: "running" });
+    expect(send).toHaveBeenLastCalledWith({ type: "run", requestId: requestId() });
+    reply({ status: "running" });
     workbench.command("pause");
-    expect(send).toHaveBeenLastCalledWith({ type: "pause" });
-    snapshot({ status: "paused" });
+    expect(send).toHaveBeenLastCalledWith({ type: "pause", requestId: requestId() });
+    reply({ status: "paused" });
     expect(workbench.getSnapshot().registers.every((row) => !row.changed)).toBe(true);
     workbench.command("reset");
-    expect(send).toHaveBeenLastCalledWith({ type: "reset" });
+    expect(send).toHaveBeenLastCalledWith({ type: "reset", requestId: requestId() });
+  });
+
+  it("keeps Reset pending when a slice halts and waits for the replacement's own reply", async () => {
+    const { workbench, file, send, snapshot, reply, requestId } = setup();
+    await workbench.loadFile(file);
+    reply();
+    workbench.command("run");
+    reply({ status: "running" });
+
+    workbench.command("reset");
+    const resetId = requestId();
+    snapshot({ status: "halted", stopReason: { kind: "halt", exitCode: 0 } });
+    expect(workbench.getSnapshot()).toMatchObject({
+      fileName: file.name,
+      status: "halted · exit code 0 (pass)",
+      controls: { load: false, reset: false },
+    });
+
+    const replacement = { ...file, name: "replacement.elf" };
+    await workbench.loadFile(replacement);
+    expect(send).toHaveBeenLastCalledWith({ type: "reset", requestId: resetId });
+    reply();
+    expect(workbench.getSnapshot().fileName).toBe(file.name);
+
+    await workbench.loadFile(replacement);
+    expect(requestId()).not.toBe(resetId);
+    snapshot({}, resetId);
+    expect(workbench.getSnapshot()).toMatchObject({ fileName: file.name, loading: true });
+    reply();
+    expect(workbench.getSnapshot()).toMatchObject({ fileName: replacement.name, loading: false });
   });
 
   it("preserves the loaded name and a load error across the following state", async () => {
-    const { workbench, file, emit, snapshot } = setup();
+    const { workbench, file, emit, reply, requestId } = setup();
     await workbench.loadFile(file);
-    snapshot();
+    reply();
     await workbench.loadFile({ ...file, name: "bad.elf" });
-    emit({ type: "loadError", code: "bad-magic", message: "bad.elf: Missing ELF magic" });
-    snapshot();
+    emit({
+      type: "loadError",
+      requestId: requestId(),
+      code: "bad-magic",
+      message: "bad.elf: Missing ELF magic",
+    });
+    reply();
     expect(workbench.getSnapshot()).toMatchObject({
       fileName: "add.elf",
       loadError: "bad.elf: Missing ELF magic",
@@ -166,16 +210,32 @@ describe("Workbench", () => {
     });
     expect(workbench.getSnapshot().controls.step).toBe(true);
     workbench.command("reset");
-    snapshot();
+    reply();
     expect(workbench.getSnapshot().loadError).toBe("");
   });
 
   it("waits for a rejected load's state before allowing another load", async () => {
-    const { workbench, file, emit, snapshot, send } = setup();
+    const { workbench, file, emit, snapshot, reply, requestId, send } = setup();
     await workbench.loadFile(file);
-    snapshot();
+    const originalId = requestId();
+    reply();
     await workbench.loadFile({ ...file, name: "bad.elf" });
-    emit({ type: "loadError", code: "bad-magic", message: "bad.elf: Missing ELF magic" });
+    const rejectedId = requestId();
+    emit({
+      type: "loadError",
+      requestId: originalId,
+      code: "bad-magic",
+      message: "Stale error",
+    });
+    expect(workbench.getSnapshot()).toMatchObject({ loadError: "", loading: true });
+    emit({
+      type: "loadError",
+      requestId: rejectedId,
+      code: "bad-magic",
+      message: "bad.elf: Missing ELF magic",
+    });
+    snapshot();
+    snapshot({}, originalId);
     expect(workbench.getSnapshot().controls.load).toBe(false);
 
     const replacement = { ...file, name: "fault.elf" };
@@ -183,15 +243,16 @@ describe("Workbench", () => {
     await workbench.loadFile(replacement);
     expect(send).not.toHaveBeenCalled();
 
-    snapshot();
+    snapshot({}, rejectedId);
     expect(workbench.getSnapshot().controls.load).toBe(true);
     await workbench.loadFile(replacement);
     expect(send).toHaveBeenLastCalledWith({
       type: "load",
+      requestId: requestId(),
       name: "fault.elf",
       image: expect.any(ArrayBuffer),
     });
-    snapshot({
+    reply({
       status: "fault",
       stopReason: { kind: "fatal", message: "Device initialization failed" },
     });
@@ -201,14 +262,14 @@ describe("Workbench", () => {
   it.each([false, true])(
     "keeps the loaded file name after a load fault (previous load: %s)",
     async (hasPreviousFile) => {
-      const { workbench, file, snapshot } = setup();
+      const { workbench, file, reply } = setup();
       if (hasPreviousFile) {
         await workbench.loadFile(file);
-        snapshot();
+        reply();
       }
 
       await workbench.loadFile({ ...file, name: "fault.elf" });
-      snapshot({
+      reply({
         status: "fault",
         stopReason: { kind: "fatal", message: "Device initialization failed" },
       });
@@ -280,7 +341,7 @@ const boot: LinuxBoot = {
 describe("Linux controls", () => {
   it("downloads, boots, runs and reboots the guest with a fresh console", async () => {
     vi.mocked(fetchLinuxImages).mockResolvedValueOnce(boot);
-    const { workbench, file, snapshot, send, emit } = setup();
+    const { workbench, file, snapshot, reply, requestId, send, emit } = setup();
     const write = vi.fn();
     let type: (text: string) => void = () => {};
     workbench.guestConsole.attach({
@@ -298,12 +359,12 @@ describe("Linux controls", () => {
     await start;
     expect(fetchLinuxImages).toHaveBeenLastCalledWith("/linux/test/", expect.any(AbortSignal));
     expect(send.mock.calls.map(([message]) => message.type)).toEqual(["hello", "boot"]);
-    expect(send).toHaveBeenLastCalledWith(boot);
+    expect(send).toHaveBeenLastCalledWith({ ...boot, requestId: requestId() });
     expect(workbench.getSnapshot().linuxProgress).toBe("Starting Linux…");
-    snapshot();
-    expect(send).toHaveBeenLastCalledWith({ type: "run" });
+    reply();
+    expect(send).toHaveBeenLastCalledWith({ type: "run", requestId: requestId() });
     expect(write).toHaveBeenCalledWith("\x1bc");
-    snapshot({ status: "running" });
+    reply({ status: "running" });
     expect(workbench.getSnapshot().linuxProgress).toBe("");
     type("a");
     expect(send).toHaveBeenLastCalledWith({ type: "consoleInput", bytes: Uint8Array.of(97) });
@@ -312,27 +373,66 @@ describe("Linux controls", () => {
 
     workbench.command("reset");
     expect(workbench.getSnapshot().linuxProgress).toBe("Restarting Linux…");
-    expect(send).toHaveBeenLastCalledWith({ type: "reset" });
+    expect(send).toHaveBeenLastCalledWith({ type: "reset", requestId: requestId() });
     snapshot({ status: "running", instret: 100 });
     expect(workbench.getSnapshot().controls.pause).toBe(false);
-    snapshot();
+    reply();
     expect(write).toHaveBeenLastCalledWith("\x1bc");
-    expect(send).toHaveBeenLastCalledWith({ type: "run" });
+    expect(send).toHaveBeenLastCalledWith({ type: "run", requestId: requestId() });
 
-    snapshot({ status: "running" });
+    reply({ status: "running" });
     workbench.command("pause");
-    snapshot({ status: "paused" });
+    reply({ status: "paused" });
     type("ignored");
-    expect(send).toHaveBeenLastCalledWith({ type: "pause" });
+    expect(send).toHaveBeenLastCalledWith({ type: "pause", requestId: requestId() });
     await workbench.loadFile(file);
-    snapshot();
+    reply();
     expect(workbench.getSnapshot()).toMatchObject({ fileName: "add.elf", linuxLoaded: false });
     expect(write).toHaveBeenCalledTimes(4);
   });
 
+  it.each(["boot", "reboot"] as const)(
+    "finishes Linux %s only on the automatic run reply",
+    async (kind) => {
+      vi.mocked(fetchLinuxImages).mockResolvedValueOnce(boot);
+      const { workbench, snapshot, reply, requestId, send } = setup();
+      await workbench.bootLinux("/linux/test/");
+      if (kind === "reboot") {
+        reply();
+        reply({ status: "running" });
+        workbench.command("reset");
+      }
+      const loadId = requestId();
+      reply();
+      const runId = requestId();
+      expect(runId).not.toBe(loadId);
+      expect(send).toHaveBeenLastCalledWith({ type: "run", requestId: runId });
+
+      if (kind === "reboot") {
+        snapshot({ status: "fault", stopReason: { kind: "fatal", message: "Slice fault" } });
+        expect(workbench.getSnapshot().status).toBe("fault · Slice fault");
+      }
+      snapshot({ status: "running", instret: 100 });
+      snapshot({ status: "running", instret: 101 }, loadId);
+      expect(workbench.getSnapshot()).toMatchObject({
+        linuxProgress: "Starting Linux…",
+        bootError: "",
+        consoleInputEnabled: false,
+        controls: { pause: false, reset: false },
+      });
+
+      reply({ status: "running" });
+      expect(workbench.getSnapshot()).toMatchObject({
+        linuxProgress: "",
+        consoleInputEnabled: true,
+        controls: { pause: true, reset: true },
+      });
+    },
+  );
+
   it("reports download and Worker boot errors and allows retry", async () => {
     vi.mocked(fetchLinuxImages).mockRejectedValueOnce(new Error("Image.gz: HTTP 503"));
-    const { workbench, send, snapshot } = setup();
+    const { workbench, send, reply, requestId } = setup();
     await workbench.bootLinux("/linux/test/");
     expect(send).toHaveBeenCalledTimes(1);
     expect(workbench.getSnapshot()).toMatchObject({
@@ -343,13 +443,13 @@ describe("Linux controls", () => {
 
     vi.mocked(fetchLinuxImages).mockResolvedValueOnce(boot);
     await workbench.bootLinux("/linux/test/");
-    snapshot({ status: "fault", stopReason: { kind: "fatal", message: "Bad boot image" } });
+    reply({ status: "fault", stopReason: { kind: "fatal", message: "Bad boot image" } });
     expect(workbench.getSnapshot()).toMatchObject({
       bootError: "Bad boot image",
       linuxProgress: "",
       controls: { load: true, reset: false },
     });
-    expect(send).toHaveBeenLastCalledWith(boot);
+    expect(send).toHaveBeenLastCalledWith({ ...boot, requestId: requestId() });
   });
 
   it("cancels the download when the Worker disconnects", async () => {

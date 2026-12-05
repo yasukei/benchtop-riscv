@@ -1,4 +1,4 @@
-import type { MachineState, MachineStatus, UiToMachineMessage } from "@benchtop-riscv/core";
+import type { MachineState, MachineStatus, MachineToUiMessage } from "@benchtop-riscv/core";
 import { disassemble } from "@benchtop-riscv/riscv";
 import { nextConnection, type Connection } from "./connection.js";
 import { GuestConsole } from "./guest-console.js";
@@ -6,6 +6,11 @@ import { fetchLinuxImages } from "./linux-images.js";
 import type { ClientEvent, MachineClient } from "./machine-client.js";
 
 export type Command = "run" | "pause" | "step" | "reset";
+
+type Pending =
+  | { kind: "reading" | "download" }
+  | { kind: "load"; requestId: number; name: string }
+  | { kind: "rejectedLoad" | "boot" | "startLinux" | "reboot" | "command"; requestId: number };
 
 export function controlsFor(
   status: MachineStatus,
@@ -103,17 +108,7 @@ export class Workbench {
   private connection: Connection = { state: "connecting" };
   private state: MachineState | undefined;
   private previous: MachineState | undefined;
-  private pending:
-    | "reading"
-    | "load"
-    | "rejectedLoad"
-    | "download"
-    | "boot"
-    | "startLinux"
-    | "reboot"
-    | "command"
-    | undefined;
-  private pendingName = "";
+  private pending: Pending | undefined;
   private program: { kind: "elf"; name: string } | { kind: "linux" } | undefined;
   private loadError = "";
   private bootError = "";
@@ -125,7 +120,9 @@ export class Workbench {
   private readonly listeners = new Set<() => void>();
   private view = this.createView();
 
-  constructor(private readonly client: Pick<MachineClient, "send" | "subscribe">) {}
+  constructor(
+    private readonly client: Pick<MachineClient, "allocateRequestId" | "send" | "subscribe">,
+  ) {}
 
   getSnapshot = () => this.view;
   subscribe = (listener: () => void) => {
@@ -153,16 +150,16 @@ export class Workbench {
 
   async loadFile(file: Pick<File, "name" | "arrayBuffer"> | undefined): Promise<void> {
     if (!file || !this.view.controls.load) return;
-    this.pending = "reading";
-    this.pendingName = file.name;
+    this.pending = { kind: "reading" };
     this.loadError = "";
     this.bootError = "";
     this.publish();
     try {
       const image = await file.arrayBuffer();
       if (!this.active || this.connection.state !== "ready") return;
-      this.pending = "load";
-      this.client.send({ type: "load", name: file.name, image });
+      const requestId = this.client.allocateRequestId();
+      this.pending = { kind: "load", requestId, name: file.name };
+      this.client.send({ type: "load", requestId, name: file.name, image });
     } catch (error) {
       if (!this.active) return;
       this.pending = undefined;
@@ -175,16 +172,17 @@ export class Workbench {
     if (!this.view.controls.load) return;
     const request = new AbortController();
     this.bootRequest = request;
-    this.pending = "download";
+    this.pending = { kind: "download" };
     this.loadError = "";
     this.bootError = "";
     this.publish();
     try {
       const boot = await fetchLinuxImages(directory, request.signal);
       if (request.signal.aborted) return;
-      this.pending = "boot";
+      const requestId = this.client.allocateRequestId();
+      this.pending = { kind: "boot", requestId };
       this.publish();
-      this.client.send(boot);
+      this.client.send({ ...boot, requestId });
     } catch (error) {
       if (request.signal.aborted) return;
       this.pending = undefined;
@@ -199,13 +197,15 @@ export class Workbench {
 
   command(command: Command): void {
     if (!this.view.controls[command]) return;
-    this.pending = command === "reset" && this.program?.kind === "linux" ? "reboot" : "command";
+    const requestId = this.client.allocateRequestId();
+    const kind = command === "reset" && this.program?.kind === "linux" ? "reboot" : "command";
+    this.pending = { kind, requestId };
     this.loadError = "";
     this.bootError = "";
     this.publish();
-    const message: UiToMachineMessage =
-      command === "step" ? { type: "step", count: 1 } : { type: command };
-    this.client.send(message);
+    this.client.send(
+      command === "step" ? { type: "step", requestId, count: 1 } : { type: command, requestId },
+    );
   }
 
   private receive(event: ClientEvent): void {
@@ -215,9 +215,11 @@ export class Workbench {
         this.receiveState(event);
         break;
       case "loadError":
-        this.loadError = event.message;
-        // A rejected load still has a state snapshot on the way.
-        this.pending = this.pending === "load" ? "rejectedLoad" : undefined;
+        if (this.pending?.kind === "load" && this.pending.requestId === event.requestId) {
+          this.loadError = event.message;
+          // A rejected load still has a matching state snapshot on the way.
+          this.pending = { kind: "rejectedLoad", requestId: event.requestId };
+        }
         break;
       case "connectionError":
         if (this.linuxProgress()) this.bootError = "The machine Worker disconnected";
@@ -233,39 +235,36 @@ export class Workbench {
     this.publish();
   }
 
-  private receiveState(state: MachineState): void {
-    const periodic = this.state?.status === "running" && state.status === "running";
+  private receiveState(state: Extract<MachineToUiMessage, { type: "state" }>): void {
     this.previous = this.state;
     this.state = state;
-    // Running snapshots can arrive before the Worker handles a pause or reset.
-    if (periodic || this.pending === "reading" || this.pending === "download") return;
     const pending = this.pending;
+    if (!pending || !("requestId" in pending) || pending.requestId !== state.requestId) return;
     this.pending = undefined;
     if (state.status === "loaded") {
-      if (pending === "load") {
+      if (pending.kind === "load") {
         if (this.program?.kind === "linux") this.guestConsole.reset();
-        this.program = { kind: "elf", name: this.pendingName };
+        this.program = { kind: "elf", name: pending.name };
       }
-      if (pending === "boot" || pending === "reboot") {
+      if (pending.kind === "boot" || pending.kind === "reboot") {
         this.program = { kind: "linux" };
         this.guestConsole.reset();
-        this.pending = "startLinux";
-        this.client.send({ type: "run" });
+        const requestId = this.client.allocateRequestId();
+        this.pending = { kind: "startLinux", requestId };
+        this.client.send({ type: "run", requestId });
       }
     }
-    if (
-      state.status === "fault" &&
-      (pending === "boot" || pending === "reboot" || pending === "startLinux")
-    ) {
+    if (state.status === "fault" && (pending.kind === "boot" || pending.kind === "reboot")) {
       this.bootError =
         state.stopReason?.kind === "fatal" ? state.stopReason.message : "Machine fault";
     }
   }
 
   private linuxProgress(): string {
-    if (this.pending === "download") return "Downloading Linux images…";
-    if (this.pending === "boot" || this.pending === "startLinux") return "Starting Linux…";
-    if (this.pending === "reboot") return "Restarting Linux…";
+    const kind = this.pending?.kind;
+    if (kind === "download") return "Downloading Linux images…";
+    if (kind === "boot" || kind === "startLinux") return "Starting Linux…";
+    if (kind === "reboot") return "Restarting Linux…";
     return "";
   }
 
@@ -282,7 +281,7 @@ export class Workbench {
         this.connection.state === "ready" &&
         !this.pending &&
         state?.status === "running",
-      loading: this.pending === "reading" || this.pending === "load",
+      loading: this.pending?.kind === "reading" || this.pending?.kind === "load",
       loadError: this.loadError,
       status: describeStatus(state),
       instret: String(state?.instret ?? 0),
