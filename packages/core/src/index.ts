@@ -23,6 +23,7 @@ export type {
   ObservationEvent,
   ObservationGap,
   Privilege,
+  SyscallArgumentCapture,
   TrapReturnInstruction,
 } from "./observation.js";
 export type { StopReason } from "./stop-reason.js";

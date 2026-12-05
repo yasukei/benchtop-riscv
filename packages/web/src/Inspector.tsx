@@ -1,5 +1,7 @@
 import { SbiLog } from "./SbiLog.js";
 import type { SbiLogProps } from "./SbiLog.js";
+import { SyscallLog } from "./SyscallLog.js";
+import type { SyscallLogProps } from "./SyscallLog.js";
 import { TrapTimeline } from "./TrapTimeline.js";
 import type { TrapTimelineProps } from "./TrapTimeline.js";
 import type { cpuStateView } from "./workbench.js";
@@ -7,15 +9,19 @@ import type { cpuStateView } from "./workbench.js";
 export function Inspector({
   cpu,
   getSbiLog,
+  getSyscallLog,
   generation,
   rate,
   getObservation,
-}: { cpu: ReturnType<typeof cpuStateView> } & TrapTimelineProps & SbiLogProps) {
+}: { cpu: ReturnType<typeof cpuStateView> } & TrapTimelineProps & SbiLogProps & SyscallLogProps) {
   return (
     <section aria-labelledby="inspector-heading" className="panel inspector">
       <h2 id="inspector-heading">Inspector</h2>
       <TrapTimeline generation={generation} rate={rate} getObservation={getObservation} />
       <SbiLog generation={generation} rate={rate} getSbiLog={getSbiLog} />
+      {rate !== undefined && (
+        <SyscallLog generation={generation} rate={rate} getSyscallLog={getSyscallLog} />
+      )}
       <details open>
         <summary>CPU state</summary>
         {cpu ? (

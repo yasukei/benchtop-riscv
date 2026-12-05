@@ -8,6 +8,8 @@ import type {
 import { retentionGroup, retentionGroupCount } from "./retention.js";
 import { SbiCallLog } from "./sbi-log.js";
 import type { SbiLogSnapshot } from "./sbi-log.js";
+import { SyscallLog } from "./syscall-log.js";
+import type { SyscallLogSnapshot } from "./syscall-log.js";
 
 const historyPerGroup = 2048;
 // An idle Linux guest can generate enough timer traps to hide a recent user call.
@@ -46,6 +48,7 @@ function addDrops(
 
 export class ObservationHistory {
   private readonly sbiCalls = new SbiCallLog();
+  private readonly syscalls = new SyscallLog();
   private generation = 0;
   private mask = defaultObservationMask;
   private nextSequence = 0n;
@@ -75,8 +78,12 @@ export class ObservationHistory {
     return this.sbiCalls.snapshot();
   }
 
+  syscallSnapshot(): SyscallLogSnapshot {
+    return this.syscalls.snapshot();
+  }
+
   /** Returns false for stale state messages. Messages from one Worker arrive in order. */
-  accept(batch: ObservationBatch, arming?: ObservationArming): boolean {
+  accept(batch: ObservationBatch, arming?: ObservationArming, linuxGuest = false): boolean {
     if (batch.generation < this.generation) return false;
     if (batch.generation > this.generation) {
       this.generation = batch.generation;
@@ -127,6 +134,7 @@ export class ObservationHistory {
       }
     }
     this.sbiCalls.accept(batch, arming);
+    this.syscalls.accept(batch, arming, linuxGuest);
     this.trim();
     return true;
   }
