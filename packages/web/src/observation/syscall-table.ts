@@ -166,6 +166,13 @@ const details: Readonly<Partial<Record<string, SyscallDetails>>> = {
   },
 };
 
+const addressResultCalls = new Set(["brk", "mmap2", "mremap", "shmat"]);
+
+export function syscallReturnsAddress(number: number): boolean {
+  const name = linuxRv32SyscallNames[number];
+  return name !== undefined && addressResultCalls.has(name);
+}
+
 export function syscallName(number: number): string {
   return linuxRv32SyscallNames[number] ?? `syscall ${number}`;
 }

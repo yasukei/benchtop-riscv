@@ -80,7 +80,7 @@ it.each([
   [0xffff_f000, "0xfffff000"],
   [0x8123_4000, "0x81234000"],
 ])("formats a0=%i according to the RV32 result convention", (word, result) => {
-  expect(formatSyscallResult(word)).toBe(result);
+  expect(formatSyscallResult(word, 63)).toBe(result);
 });
 
 it("formats path arguments and leaves flags numeric", () => {

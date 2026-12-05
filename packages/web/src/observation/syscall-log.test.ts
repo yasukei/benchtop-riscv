@@ -67,6 +67,30 @@ it("shows an unfinished call, then updates the same row on a normal return", () 
   expect(beforeReturn.calls[0]?.result).toBe("unfinished");
 });
 
+it.each([
+  [196, "shmat"],
+  [214, "brk"],
+  [216, "mremap"],
+  [222, "mmap2"],
+])("formats address results for syscall %i (%s) and preserves errno", (number, name) => {
+  const log = new SyscallLog();
+  log.accept(
+    batch(6n, [
+      entry(0n, number),
+      returned(1n, 0x0006_9000),
+      entry(2n, number),
+      returned(3n, 0x9579_6000),
+      entry(4n, number),
+      returned(5n, 0xffff_fff4),
+    ]),
+  );
+  expect(log.snapshot().calls).toMatchObject([
+    { name, result: "-12 ENOMEM" },
+    { name, result: "0x95796000" },
+    { name, result: "0x00069000" },
+  ]);
+});
+
 it("pairs two interleaved tasks in different address spaces", () => {
   const log = new SyscallLog();
   log.accept(

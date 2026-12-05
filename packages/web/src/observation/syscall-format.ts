@@ -1,7 +1,7 @@
 import type { SyscallArgumentCapture } from "@benchtop-riscv/core";
 import { formatHex } from "../format.js";
 import { linuxErrnoNames } from "./linux-rv32-numbers.js";
-import { syscallDetails, syscallName } from "./syscall-table.js";
+import { syscallDetails, syscallName, syscallReturnsAddress } from "./syscall-table.js";
 
 function quoteBytes(bytes: Uint8Array): string {
   let text = '"';
@@ -68,9 +68,11 @@ export function formatSyscall(
   };
 }
 
-export function formatSyscallResult(word: number): string {
+export function formatSyscallResult(word: number, syscallNumber: number): string {
   const signed = word | 0;
-  if (signed < -4095) return formatHex(word);
+  if (signed < -4095 || (signed >= 0 && syscallReturnsAddress(syscallNumber))) {
+    return formatHex(word);
+  }
   const errno = linuxErrnoNames[-signed];
   return errno ? `${signed} ${errno}` : String(signed);
 }

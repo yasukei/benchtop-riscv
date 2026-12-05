@@ -133,6 +133,8 @@ test("inspects the pinned Linux guest across views on one boot", async ({ page }
     await expect(directoryRead.first()).toContainText("Read directory entries.");
     await expect(directoryRead.first()).toContainText(/\d+\.\d{8} s/);
     await expect(directoryRead.first().getByRole("cell").nth(1)).toHaveText(/^0x[0-9a-f]{8}$/);
+    const brkCalls = calls.getByRole("row").filter({ has: page.getByText("brk", { exact: true }) });
+    await expect(brkCalls.first().getByRole("cell").last()).toHaveText(/^0x[0-7][0-9a-f]{7}$/);
     // The pinned BusyBox lists directory names through writev on stdout.
     const terminalWrite = calls.getByRole("row").filter({
       has: page.getByText("writev", { exact: true }),

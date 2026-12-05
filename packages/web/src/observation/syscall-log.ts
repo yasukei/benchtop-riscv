@@ -30,6 +30,7 @@ export interface SyscallLogSnapshot {
 interface PendingCall {
   readonly sequence: bigint;
   readonly task: number;
+  readonly syscallNumber: number;
   readonly resumePc: number;
   readonly satp: number;
 }
@@ -101,7 +102,8 @@ export class SyscallLog {
     const task = event.sscratch;
     const previous = this.pendingByTask.get(task);
     if (previous) this.finish(previous, unknownResult);
-    const neverReturns = syscallDetails(words[7]!)?.neverReturns;
+    const syscallNumber = words[7]!;
+    const neverReturns = syscallDetails(syscallNumber)?.neverReturns;
     const awaitingReturn = !neverReturns && (this.mask & returnMask) !== 0;
     this.calls.set(event.sequence, {
       ...formatSyscall(words, event.captures),
@@ -115,6 +117,7 @@ export class SyscallLog {
       const call = {
         sequence: event.sequence,
         task,
+        syscallNumber,
         resumePc: (event.epc + 4) >>> 0,
         satp: event.satp,
       };
@@ -136,7 +139,9 @@ export class SyscallLog {
     if (!pending) return;
     let result = "returned elsewhere";
     if (event.satp !== pending.satp) result = "new program";
-    else if (event.pc === pending.resumePc) result = formatSyscallResult(event.a0);
+    else if (event.pc === pending.resumePc) {
+      result = formatSyscallResult(event.a0, pending.syscallNumber);
+    }
     this.finish(pending, result);
   }
 
