@@ -8,6 +8,10 @@ Until 1.0.0, any release may break compatibility.
 
 ## [Unreleased]
 
+### Added
+
+- Architecture decision for the M4 inspector's machine events, passive profiling and bounded observation history.
+
 ## [0.3.0] - 2026-12-03
 
 Milestone 3 boots the bundled RV32IMA Linux guest through OpenSBI to a BusyBox shell

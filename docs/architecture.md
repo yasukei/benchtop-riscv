@@ -59,6 +59,9 @@ direction is enforced by dependency-cruiser (`.dependency-cruiser.js`); see
   Devices use the [attempt clock and interrupt deadlines](adr/0008-device-attempt-clock-and-interrupt-deadlines.md).
   The Worker decides how many slices to run per real-time interval.
 
+[ADR 0010](adr/0010-machine-observation.md) defines the M4 observation model for
+hart and device events, guest data capture and Worker batches.
+
 ## Hart and bus
 
 - The hart is an interpreter written in TypeScript
