@@ -314,12 +314,14 @@ describe("trap entry and privilege return", () => {
     },
   );
 
-  it.each([0, tw])("retires wfi as an M-mode no-op with mstatus=%i", (mstatus) => {
-    const { hart } = program([csr(0x300, 1, 0), 0x10500073, addi(1, 0, 7)]);
+  it.each([0, tw])("enters WFI wait in M-mode with mstatus=%i", (mstatus) => {
+    const { hart, bus } = program([csr(0x300, 1, 0), 0x10500073, addi(1, 0, 7)]);
     hart.x[1] = mstatus;
     expect(hart.run(3)).toEqual({ kind: "budget" });
-    expect(hart.instret).toBe(3);
-    expect(hart.x[1]).toBe(7);
+    expect(hart.waiting).toBe(true);
+    expect(hart.pc).toBe(bus.base + 8);
+    expect(hart.instret).toBe(2);
+    expect(hart.x[1]).toBe(mstatus);
   });
 
   it("bounds repeated traps by attempts instead of retirements", () => {

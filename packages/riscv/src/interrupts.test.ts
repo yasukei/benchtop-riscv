@@ -1,4 +1,4 @@
-import { MachineInterrupt } from "@benchtop-riscv/core";
+import { MachineInterrupt, SupervisorInterrupt } from "@benchtop-riscv/core";
 import type { AccessSize, BusAccessKind } from "@benchtop-riscv/core";
 import { describe, expect, it, vi } from "vitest";
 import { encodeI, encodeS } from "./encoding.test-support.js";
@@ -10,6 +10,7 @@ const mtvec = 0x1100;
 const enableAll = 0x888;
 const ecall = 0x00000073;
 const mret = 0x30200073;
+const wfi = 0x10500073;
 const increment = encodeI(0x13, 0, 10, 10, 1);
 const csr = (address: number, op: number, rd: number, source: number) =>
   encodeI(0x73, op, rd, source, address);
@@ -134,6 +135,170 @@ describe("machine interrupts", () => {
       expect(hart.x[3]).toBe(pending);
     },
   );
+});
+
+describe("WFI", () => {
+  it("retires without waiting when an enabled line is already pending", () => {
+    const { hart, source } = interruptProgram([wfi, increment]);
+    source.setPending(MTIP, true);
+    expect(hart.run(4)).toEqual({ kind: "budget" });
+    expect(hart.waiting).toBe(false);
+    expect(hart.instret).toBe(4);
+    expect(hart.x[10]).toBe(1);
+  });
+
+  it("traps from the next PC on the deadline attempt and clears the wait", () => {
+    const { hart, bus } = interruptProgram([setMstatus, wfi, increment]);
+    const timer = hart.connectInterruptSource(() => {
+      expect(hart.nextDeadline).toBe(60n);
+      timer.setPending(MTIP, true);
+    });
+    const later = hart.connectInterruptSource(vi.fn());
+    expect(hart.waiting).toBe(false);
+    expect(hart.nextDeadline).toBeUndefined();
+    later.setDeadline(60n);
+    timer.setDeadline(10n);
+    hart.run(4);
+    expect(hart.waiting).toBe(true);
+    expect(hart.nextDeadline).toBe(10n);
+
+    hart.run(6);
+    expect(timer.getAttemptCount()).toBe(10n);
+    expect(hart.waiting).toBe(true);
+    expect(hart.pc).toBe(bus.base + 16);
+    expect(bus.loads).toHaveLength(4);
+    expect(hart.instret).toBe(4);
+    expect(hart.step()).toEqual({ kind: "budget" });
+    expect(timer.getAttemptCount()).toBe(11n);
+    expect(hart.waiting).toBe(false);
+    expect(hart.nextDeadline).toBe(60n);
+    expect(hart.pc).toBe(mtvec);
+    expect(hart.instret).toBe(4);
+    expect(readTrapState(hart, bus)).toMatchObject({
+      mepc: bus.base + 16,
+      mcause: 0x8000_0000 + MTIP,
+    });
+
+    hart.reset(bus.base);
+    expect(hart.nextDeadline).toBeUndefined();
+    expect(hart.waiting).toBe(false);
+  });
+
+  it.each([8n, 20n, undefined])("matches stepping with deadline %s", (deadline) => {
+    const waitingHart = () => {
+      const { hart, bus } = program([
+        setMie,
+        writeCsr(0xb80, 3),
+        writeCsr(0xb00, 4),
+        wfi,
+        ...Array<number>(8).fill(increment),
+      ]);
+      const source = hart.connectInterruptSource(() => source.setPending(MTIP, true));
+      const clock = { readTime: () => source.getAttemptCount() / 2n };
+      hart.connectTimeSource(clock);
+      hart.x[2] = 1 << MTIP;
+      hart.x[3] = -1;
+      hart.x[4] = -6;
+      hart.run(4);
+      expect(hart.waiting).toBe(true);
+      source.setDeadline(deadline);
+      return { hart, bus, source, clock };
+    };
+    const whole = waitingHart();
+    const single = waitingHart();
+    const budget = 8;
+    const stop = whole.hart.run(budget);
+    for (let attempt = 0; attempt < budget; attempt++) expect(single.hart.step()).toEqual(stop);
+
+    const woke = deadline === 8n;
+    expect(stop).toEqual({ kind: "budget" });
+    expect(whole.hart.waiting).toBe(!woke);
+    expect(whole.hart.pc).toBe(whole.bus.base + (woke ? 32 : 16));
+    expect(whole.hart.x[10]).toBe(woke ? 4 : 0);
+    expect(whole.hart.instret).toBe(woke ? 8 : 4);
+    expect(single.hart.waiting).toBe(whole.hart.waiting);
+    expect(single.hart.pc).toBe(whole.hart.pc);
+    expect(single.hart.x).toEqual(whole.hart.x);
+    expect(single.hart.instret).toBe(whole.hart.instret);
+    expect(single.hart["csrs"]).toEqual(whole.hart["csrs"]);
+    for (const { hart, source, clock } of [whole, single]) {
+      expect(source.getAttemptCount()).toBe(12n);
+      expect(clock.readTime()).toBe(6n);
+      expect(hart["csrs"].read(0xc01, clock)).toBe(6);
+      expect(hart["csrs"].read(0xb00)).toBe(3);
+      expect(hart["csrs"].read(0xb80)).toBe(0);
+      expect(hart["csrs"].read(0xb02)).toBe(hart.instret);
+    }
+  });
+
+  it("wakes on the next attempt even when the asserted line is delegated away", () => {
+    const { SEIP } = SupervisorInterrupt;
+    const { hart, source } = interruptProgram(
+      [writeCsr(0x303, 2), setMstatus, wfi, increment],
+      0,
+      1 << SEIP,
+    );
+    hart.run(5);
+    source.setPending(MTIP, true); // Disabled locally.
+    hart.run(20);
+    expect(hart.waiting).toBe(true);
+    expect(hart.instret).toBe(5);
+    source.setPending(SEIP, true);
+    hart.run(0);
+    expect(hart.waiting).toBe(true);
+    expect(hart.run(1)).toEqual({ kind: "budget" });
+    expect(hart.waiting).toBe(false);
+    expect(source.getAttemptCount()).toBe(26n);
+    expect(hart.x[10]).toBe(1);
+    expect(hart.instret).toBe(6);
+  });
+
+  it("skips across numeric clock epochs and keeps the full device deadline", () => {
+    const { hart, bus } = interruptProgram([wfi, increment]);
+    const deadline = 2n ** 53n + 5n;
+    const callback = vi.fn(() => {
+      expect(timer.getAttemptCount()).toBe(deadline);
+      timer.setPending(MTIP, true);
+    });
+    const timer = hart.connectInterruptSource(callback);
+    timer.setDeadline(deadline);
+    expect(hart.nextDeadline).toBe(deadline);
+    hart.run(3);
+    // A synchronous test timeout cannot interrupt a regression to per-attempt work.
+    const step = hart.step.bind(hart);
+    let steps = 0;
+    vi.spyOn(hart, "step").mockImplementation(() => {
+      expect(++steps, "single steps while skipping across clock epochs").toBeLessThan(100);
+      return step();
+    });
+    hart.run(Number.MAX_SAFE_INTEGER);
+    expect(timer.getAttemptCount()).toBe(deadline - 3n);
+    expect(hart.waiting).toBe(true);
+    expect(hart["csrs"].read(0xb00)).toBe(2);
+    expect(hart["csrs"].read(0xb80)).toBe(2 ** 21);
+    expect(hart.nextDeadline).toBe(deadline);
+
+    hart.run(4);
+    expect(callback).toHaveBeenCalledOnce();
+    expect(timer.getAttemptCount()).toBe(deadline + 1n);
+    expect(hart.waiting).toBe(false);
+    expect(hart.nextDeadline).toBeUndefined();
+    expect(hart.pc).toBe(bus.base + 16);
+    expect(hart.x[10]).toBe(1);
+  });
+
+  it("clears an active wait on reset", () => {
+    const { hart, bus, source } = interruptProgram([wfi, increment]);
+    source.setDeadline(10n);
+    hart.run(3);
+    expect(hart.waiting).toBe(true);
+    hart.reset(bus.base);
+    expect(hart.waiting).toBe(false);
+    expect(hart.nextDeadline).toBeUndefined();
+    expect(source.getAttemptCount()).toBe(0n);
+    hart.step();
+    expect(hart.pc).toBe(bus.base + 4);
+  });
 });
 
 describe("device attempt clock and deadlines", () => {

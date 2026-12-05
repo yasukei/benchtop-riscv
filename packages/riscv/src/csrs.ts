@@ -107,6 +107,14 @@ export class Csrs {
     if (this.cycleLow === 0) this.cycleHigh = (this.cycleHigh + 1) >>> 0;
   }
 
+  countWaitingAttempts(attempts: number): void {
+    // WFI has retired, so no CSR write can suppress the increment. A skip is bounded
+    // by the attempt epoch (2 ** 52), keeping this sum exact.
+    const low = this.cycleLow + attempts;
+    this.cycleHigh = (this.cycleHigh + Math.floor(low / 2 ** 32)) >>> 0;
+    this.cycleLow = low >>> 0;
+  }
+
   countRetirement(): void {
     if (this.instretWritten) {
       this.instretWritten = false;

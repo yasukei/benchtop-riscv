@@ -238,6 +238,7 @@ describe("supervisor exceptions and return", () => {
   it.each([
     ["U", sret, 0],
     ["S", sret, tsr],
+    ["U", wfi, 0],
     ["S", wfi, tw],
     ["U", sfenceVma, 0],
     ["S", sfenceVma, tvm],
@@ -253,6 +254,7 @@ describe("supervisor exceptions and return", () => {
     expect(hart.instret).toBe(retired);
     expect(hart.x[2]).toBe(42);
     expect(trap("M")).toMatchObject({ epc: entryPc, cause: 2, val: instruction });
+    expect(hart.waiting).toBe(false);
   });
 
   it.each([
@@ -271,6 +273,32 @@ describe("supervisor exceptions and return", () => {
 });
 
 describe("supervisor interrupts", () => {
+  it.each([false, true])("wakes on delegated SEIP with SIE=%s", (enabled) => {
+    const { hart, stepAt, write, enter, trap } = fixture();
+    const source = hart.connectInterruptSource(() => source.setPending(SEIP, true));
+    write(mie, seip);
+    write(mideleg, seip);
+    enter("S", enabled ? sieBit : 0);
+    stepAt(wfi, entryPc);
+    expect(hart.waiting).toBe(true);
+
+    const now = source.getAttemptCount();
+    source.setDeadline(now + 3n);
+    hart.run(3);
+    expect(hart.waiting).toBe(true);
+    expect(hart.pc).toBe(entryPc + 4);
+    stepAt(nop, entryPc + 4);
+    expect(hart.waiting).toBe(false);
+    expect(source.getAttemptCount()).toBe(now + 4n);
+    if (enabled) {
+      expect(hart.pc).toBe(stvec);
+      expect(trap("S")).toMatchObject({ epc: entryPc + 4, cause: 0x8000_0000 + SEIP });
+    } else {
+      expect(hart.pc).toBe(entryPc + 8);
+      expect(hart["csrs"].scause).toBe(0);
+    }
+  });
+
   it.each([
     ["U", 0, seip | ssip, supervisorPending, "M", STIP],
     ["U", 0, supervisorPending, supervisorPending, "S", SEIP],

@@ -91,6 +91,7 @@ export class Hart {
   private readonly csrs = new Csrs();
   private timeSource: TimeSource | undefined;
   private readonly interruptSources: ConnectedInterruptSource[] = [];
+  private waitingForInterrupt = false;
   // Keep the per-attempt increment and comparison in exact number arithmetic.
   private attemptEpoch = 0n;
   private attemptOffset = 0;
@@ -128,6 +129,19 @@ export class Hart {
     this.timeSource = source;
   }
 
+  get waiting(): boolean {
+    return this.waitingForInterrupt;
+  }
+
+  /** The earliest scheduled device deadline as an absolute attempt count. */
+  get nextDeadline(): bigint | undefined {
+    let next: bigint | undefined;
+    for (const { deadline } of this.interruptSources) {
+      if (deadline !== undefined && (next === undefined || deadline < next)) next = deadline;
+    }
+    return next;
+  }
+
   reset(pc: number): void {
     this.x.fill(0);
     this.pc = pc >>> 0;
@@ -135,6 +149,7 @@ export class Hart {
     this.privilege = 3;
     this.csrs.reset();
     this.reservation = undefined;
+    this.waitingForInterrupt = false;
     this.attemptEpoch = 0n;
     this.attemptOffset = 0;
     for (const source of this.interruptSources) {
@@ -144,14 +159,25 @@ export class Hart {
     this.updateDeadlineCheck();
   }
 
-  /** The budget counts attempts, including exceptions and interrupts. */
+  /** The budget counts attempts, including waiting, exceptions and interrupts. */
   run(budget: number): StopReason {
     if (!Number.isSafeInteger(budget) || budget < 0) {
       throw new RangeError("Instruction budget must be a nonnegative safe integer");
     }
-    for (let attempt = 0; attempt < budget; attempt++) {
+    for (let remaining = budget; remaining > 0;) {
+      if (this.waitingForInterrupt && this.attemptOffset < this.nextInterruptCheck) {
+        // Leave the boundary itself for step(), including when the offset needs rebasing.
+        const skipped = Math.min(remaining, this.nextInterruptCheck - this.attemptOffset);
+        this.x[0] = 0;
+        this.pc >>>= 0;
+        this.attemptOffset += skipped;
+        this.csrs.countWaitingAttempts(skipped);
+        remaining -= skipped;
+        continue;
+      }
       const stop = this.step();
       if (stop.kind !== "budget") return stop;
+      remaining--;
     }
     return budgetStop;
   }
@@ -159,7 +185,10 @@ export class Hart {
   step(): StopReason {
     this.x[0] = 0;
     this.pc >>>= 0;
-    if (this.attemptOffset >= this.nextInterruptCheck && this.checkInterrupts()) {
+    if (
+      (this.attemptOffset >= this.nextInterruptCheck && this.checkInterrupts()) ||
+      this.waitingForInterrupt
+    ) {
       this.countAttempt();
       return budgetStop;
     }
@@ -204,17 +233,21 @@ export class Hart {
   }
 
   private updateDeadlineCheck(): void {
-    let next = attemptEpochSize;
-    for (const { deadline } of this.interruptSources) {
-      if (deadline !== undefined) next = Math.min(next, Number(deadline - this.attemptEpoch));
-    }
-    this.nextDeadlineOffset = next;
+    const next = this.nextDeadline;
+    this.nextDeadlineOffset =
+      next === undefined
+        ? attemptEpochSize
+        : Math.min(attemptEpochSize, Number(next - this.attemptEpoch));
     this.updateInterruptCheck();
   }
 
+  private locallyEnabledInterrupts(): number {
+    return this.csrs.mie & this.csrs.mip;
+  }
+
   private pendingInterrupts(): number {
-    const { mie, mip, mideleg, mstatus } = this.csrs;
-    const pending = mie & mip;
+    const { mideleg, mstatus } = this.csrs;
+    const pending = this.locallyEnabledInterrupts();
     const machine = pending & ~mideleg;
     if (this.privilege === 3) return (mstatus & mstatusMie) !== 0 ? machine : 0;
     if (machine !== 0) return machine;
@@ -222,7 +255,10 @@ export class Hart {
   }
 
   private updateInterruptCheck(): void {
-    this.nextInterruptCheck = this.pendingInterrupts() !== 0 ? 0 : this.nextDeadlineOffset;
+    const pending = this.waitingForInterrupt
+      ? this.locallyEnabledInterrupts()
+      : this.pendingInterrupts();
+    this.nextInterruptCheck = pending !== 0 ? 0 : this.nextDeadlineOffset;
   }
 
   private checkInterrupts(): boolean {
@@ -242,6 +278,10 @@ export class Hart {
       } finally {
         this.updateDeadlineCheck();
       }
+    }
+    if (this.waitingForInterrupt && this.locallyEnabledInterrupts() !== 0) {
+      this.waitingForInterrupt = false;
+      this.updateInterruptCheck();
     }
     const pending = this.pendingInterrupts();
     if (pending !== 0) {
@@ -452,7 +492,11 @@ export class Hart {
           next = this.csrs.sepc;
           break;
         }
-        if (word === 0x10500073 && this.canExecuteSupervisor(mstatusTw)) break;
+        if (word === 0x10500073 && this.canExecuteSupervisor(mstatusTw)) {
+          this.waitingForInterrupt = this.locallyEnabledInterrupts() === 0;
+          this.updateInterruptCheck();
+          break;
+        }
         // The walker keeps no cached translations to invalidate.
         if (f.isSfenceVma(word) && this.canExecuteSupervisor(mstatusTvm)) break;
         return this.illegal(word);

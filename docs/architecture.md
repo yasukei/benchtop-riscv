@@ -77,6 +77,8 @@ hart and device events, guest data capture and Worker batches.
 - The CLINT and PLIC drive the hart's pending bits through the interrupt-source
   interface defined in `core`. The PLIC drives the machine and supervisor external
   interrupt lines.
+- `wfi` can put the hart in a waiting state. The hart advances waiting attempts
+  up to a device deadline or the remaining budget ([ADR 0011](adr/0011-wfi-waiting-attempts.md)).
 
 ## Boards
 

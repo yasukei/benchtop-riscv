@@ -97,7 +97,7 @@ and zero as the remainder.
 | Privilege | `mret`                                                  | M-mode only. Restores privilege from MPP and PC from `mepc`.                                                                                           |
 | Privilege | `sret`                                                  | Legal in M-mode and in S-mode when TSR is clear. Restores privilege from SPP and PC from `sepc`.                                                       |
 | Privilege | `sfence.vma`                                            | Legal in M-mode and in S-mode when TVM is clear. Illegal in U-mode. The hart walks the page tables on each translated access.                          |
-| Privilege | `wfi`                                                   | A no-op in M-mode and in S-mode when TW is clear. Illegal in U-mode.                                                                                   |
+| Privilege | `wfi`                                                   | Waits for a locally enabled interrupt. Legal in M-mode and in S-mode when TW is clear.                                                                 |
 
 ## Machine CSRs
 
@@ -153,7 +153,8 @@ These CSRs are accessible in S- and M-mode. TVM also blocks S-mode access to `sa
 ## Counter CSRs
 
 `mcycle`/`mcycleh` (`0xb00`/`0xb80`) are the low and high halves of the
-64-bit instruction-attempt counter, which includes synchronous traps and interrupt entry.
+64-bit instruction-attempt counter, which includes synchronous traps, interrupt entry
+and waiting attempts.
 `minstret`/`minstreth` (`0xb02`/`0xb82`) are the halves of the 64-bit
 instruction-retirement counter. M-mode can read and write either half. Each
 counter wraps at 64 bits. An instruction that writes either half suppresses
@@ -255,6 +256,10 @@ in the same way. Both instructions clear MPRV on return below M-mode.
 
 The implementation traps on U-mode `wfi` to keep waiting under privileged
 software control. The privileged ISA permits U-mode `wfi` to trap.
+An interrupt that is both locally enabled and pending lets `wfi` retire without
+waiting. While waiting, the hart wakes on that same condition regardless of
+global enables or delegation. The normal interrupt rules then determine whether
+the hart takes a trap or executes the instruction after `wfi`.
 
 ## Interrupts
 
@@ -376,11 +381,14 @@ registers. IIR then reads `0x01` and LSR reads `0x60`.
 ## Execution budget
 
 `reset(pc)` clears the integer registers, mutable CSRs, retired-instruction counter,
-device attempt count, pending interrupt lines and interrupt deadlines. It sets M-mode
+device attempt count, waiting state, pending interrupt lines and interrupt deadlines. It sets M-mode
 and normalizes the PC to an unsigned 32-bit value.
 `run(budget)` accepts a nonnegative safe integer.
-Each retired instruction, synchronous exception and interrupt entry consumes one unit.
+Each retired instruction, synchronous exception, interrupt entry and waiting attempt
+consumes one unit.
 It returns `budget` after exactly that many attempts. A zero budget does nothing.
+`run(budget)` can skip waiting attempts up to the next device deadline or the
+end of the budget ([ADR 0011](adr/0011-wfi-waiting-attempts.md)).
 `step()` performs one attempt and returns `budget`. The host-visible
 `Hart.instret` counts retirements since reset independently of guest writes to
 `minstret`.

@@ -1,6 +1,9 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { MachineInterrupt } from "@benchtop-riscv/core";
+import { Clint, PhysicalBus, Ram } from "@benchtop-riscv/devices";
 import type { ElfFile } from "@benchtop-riscv/elf";
 import { createTestBoard } from "@benchtop-riscv/machine";
+import { Hart } from "@benchtop-riscv/riscv";
 import {
   encodeB,
   encodeI,
@@ -90,4 +93,58 @@ it("takes and returns from both CLINT interrupts on the same attempts across run
     expect(board.run(1)).toEqual({ kind: "budget" });
     expect(board.hart.x[15]).toBe(1002);
   }
+});
+
+it("wakes from WFI on a real CLINT deadline ten billion attempts ahead", () => {
+  const bus = new PhysicalBus();
+  const ram = new Ram(ramBase, 64);
+  const hart = new Hart(bus, ram);
+  const timer = hart.connectInterruptSource(() => clint.updateTimerInterrupt());
+  const clint = new Clint(clintBase, 10n, timer);
+  bus.map(ram.base, ram);
+  bus.map(clint.base, clint);
+  hart.reset(ram.base);
+  clint.reset();
+  hart.connectTimeSource(clint);
+
+  const words = [
+    csr(0x305, 1, 0, 1), // mtvec
+    csr(0x304, 1, 0, 2), // mie
+    csr(0x300, 6, 0, 8), // Set MIE.
+    0x10500073, // wfi
+    addi(10, 10, 1),
+    csr(0x341, 2, 11, 0), // Read mepc in the timer handler.
+    csr(0x342, 2, 12, 0), // Read mcause.
+  ];
+  words.forEach((word, index) => ram.store(index * 4, 4, word));
+  const handler = ram.base + 20;
+  hart.x[1] = handler;
+  hart.x[2] = 1 << MachineInterrupt.MTIP;
+  hart.run(4);
+  expect(hart.waiting).toBe(true);
+  expect(hart.pc).toBe(ram.base + 16);
+
+  bus.store(clintBase + 0xbff8, 4, 0); // Anchor mtime at the start of the wait.
+  bus.store(clintBase + 0x4000, 4, 1_000_000_000);
+  bus.store(clintBase + 0x4004, 4, 0);
+  const deadline = 10_000_000_004n;
+  expect(hart.nextDeadline).toBe(deadline);
+
+  // Fail promptly if run falls back to calling step for every waiting attempt.
+  const step = hart.step.bind(hart);
+  let steps = 0;
+  vi.spyOn(hart, "step").mockImplementation(() => {
+    expect(++steps, "single steps while skipping to the CLINT deadline").toBeLessThan(100);
+    return step();
+  });
+  expect(hart.run(10_000_000_001)).toEqual({ kind: "budget" });
+  expect(timer.getAttemptCount()).toBe(deadline + 1n);
+  expect(clint.readTime()).toBe(1_000_000_000n);
+  expect(hart.waiting).toBe(false);
+  expect(hart.pc).toBe(handler);
+  expect(hart.instret).toBe(4);
+  expect(hart.x[10]).toBe(0);
+  hart.run(2);
+  expect(hart.x[11]! >>> 0).toBe(ram.base + 16);
+  expect(hart.x[12]! >>> 0).toBe(0x8000_0000 + MachineInterrupt.MTIP);
 });
