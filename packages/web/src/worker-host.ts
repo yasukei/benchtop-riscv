@@ -28,6 +28,9 @@ function inspectCpu(program: LoadedProgram): CpuSnapshot {
     privilege: hart.privilege,
     waiting: hart.waiting,
     attemptCount: hart.getAttemptCount(),
+    ...(program.kind === "virt"
+      ? { virtualAttemptsPerSecond: program.board.virtualAttemptsPerSecond }
+      : {}),
     csrs,
   };
 }

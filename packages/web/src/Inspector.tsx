@@ -1,9 +1,15 @@
+import { TrapTimeline } from "./TrapTimeline.js";
+import type { TrapTimelineProps } from "./TrapTimeline.js";
 import type { cpuStateView } from "./workbench.js";
 
-export function Inspector({ cpu }: { cpu: ReturnType<typeof cpuStateView> }) {
+export function Inspector({
+  cpu,
+  ...timeline
+}: { cpu: ReturnType<typeof cpuStateView> } & TrapTimelineProps) {
   return (
     <section aria-labelledby="inspector-heading" className="panel inspector">
       <h2 id="inspector-heading">Inspector</h2>
+      <TrapTimeline {...timeline} />
       <details open>
         <summary>CPU state</summary>
         {cpu ? (

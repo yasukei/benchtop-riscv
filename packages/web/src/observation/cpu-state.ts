@@ -1,7 +1,8 @@
-import { MachineInterrupt, SupervisorInterrupt } from "@benchtop-riscv/core";
 import type { CpuCsr, CpuSnapshot, Privilege } from "@benchtop-riscv/core";
 
-const modes = {
+import { describeTrapCause } from "./trap-causes.js";
+
+export const privilegeModes = {
   3: { name: "M-mode", explanation: "Machine mode has full control of the hart." },
   1: {
     name: "S-mode",
@@ -48,7 +49,7 @@ export function describeCpu({
   waiting,
 }: Pick<CpuSnapshot, "board" | "privilege" | "waiting">) {
   return {
-    mode: modes[privilege],
+    mode: privilegeModes[privilege],
     layer: board === "virt" ? virtLayers[privilege] : undefined,
     activity: waiting
       ? { name: "Idle", explanation: "The hart executed wfi and is waiting for an interrupt." }
@@ -56,48 +57,18 @@ export function describeCpu({
   };
 }
 
-const interrupts: Readonly<Partial<Record<number, string>>> = {
-  [SupervisorInterrupt.SSIP]: "Supervisor software interrupt",
-  [MachineInterrupt.MSIP]: "Machine software interrupt",
-  [SupervisorInterrupt.STIP]: "Supervisor timer interrupt",
-  [MachineInterrupt.MTIP]: "Machine timer interrupt",
-  [SupervisorInterrupt.SEIP]: "Supervisor external interrupt",
-  [MachineInterrupt.MEIP]: "Machine external interrupt",
-};
-
-const exceptions: Readonly<Partial<Record<number, string>>> = {
-  0: "Instruction address misaligned",
-  1: "Instruction access fault",
-  2: "Illegal instruction",
-  3: "Breakpoint",
-  4: "Load address misaligned",
-  5: "Load access fault",
-  6: "Store/AMO address misaligned",
-  7: "Store/AMO access fault",
-  8: "Environment call from U-mode",
-  9: "Environment call from S-mode",
-  11: "Environment call from M-mode",
-  12: "Instruction page fault",
-  13: "Load page fault",
-  15: "Store/AMO page fault",
-};
-
-function interruptName(code: number): string {
-  return interrupts[code] ?? `Unknown interrupt (${code})`;
-}
-
 function interruptBits(value: number): string {
   const names = [];
   for (let bit = 0; bit < 32; bit++) {
-    if ((value & (1 << bit)) !== 0) names.push(interruptName(bit));
+    if ((value & (1 << bit)) !== 0) names.push(describeTrapCause(true, bit).name);
   }
   return names.join(", ") || "None";
 }
 
 function decodeStatus(value: number): string {
   const mode = (value >>> 11) & 3;
-  const mpp = mode === 2 ? "Reserved" : modes[mode as Privilege].name;
-  const spp = modes[(value & (1 << 8)) !== 0 ? 1 : 0].name;
+  const mpp = mode === 2 ? "Reserved" : privilegeModes[mode as Privilege].name;
+  const spp = privilegeModes[(value & (1 << 8)) !== 0 ? 1 : 0].name;
   const flag = (bit: number) => ((value & (1 << bit)) !== 0 ? "on" : "off");
   return `MPP: ${mpp} · SPP: ${spp} · MIE: ${flag(3)} · SIE: ${flag(1)} · MPRV: ${flag(17)} · SUM: ${flag(18)}`;
 }
@@ -112,10 +83,7 @@ export function decodeCsr(name: CpuCsr, value: number): string | undefined {
       return `Pending: ${interruptBits(value)}`;
     case "mcause":
     case "scause": {
-      const code = value & 0x7fff_ffff;
-      return value >>> 31
-        ? interruptName(code)
-        : (exceptions[code] ?? `Unknown exception (${code})`);
+      return describeTrapCause(value >>> 31 !== 0, value & 0x7fff_ffff).name;
     }
     case "satp": {
       const mode = value >>> 31 ? "Sv32" : "Bare";

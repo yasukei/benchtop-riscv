@@ -120,7 +120,12 @@ export function App({ client }: { client: MachineClient }) {
             </tbody>
           </table>
         </section>
-        <Inspector cpu={view.cpu} />
+        <Inspector
+          cpu={view.cpu}
+          generation={view.observationGeneration}
+          getObservation={workbench.getObservation}
+          rate={view.virtualAttemptsPerSecond}
+        />
       </div>
     </main>
   );
