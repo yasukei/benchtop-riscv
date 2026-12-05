@@ -123,3 +123,67 @@ td {
   outline: 2px solid currentColor;
   outline-offset: 2px;
 }
+
+.machine-state {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 20px;
+  align-items: start;
+}
+.machine-state > .panel {
+  margin-block: 0;
+}
+@media (max-width: 960px) {
+  .machine-state {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.inspector summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.cpu-state {
+  display: grid;
+  gap: 12px;
+}
+.cpu-state dt {
+  font-size: 0.875rem;
+}
+.cpu-state dd {
+  margin: 0;
+}
+.cpu-state p {
+  margin: 4px 0 0;
+}
+.inspector table {
+  width: 100%;
+  font-family: inherit;
+}
+.inspector th,
+.inspector td {
+  vertical-align: top;
+}
+.inspector th:nth-child(2),
+.inspector td code {
+  white-space: nowrap;
+}
+.inspector th[scope="row"] {
+  font-family: ui-monospace, monospace;
+}
+.inspector td:last-child {
+  overflow-wrap: anywhere;
+}
+.inspector td:last-child strong {
+  display: block;
+  margin-bottom: 4px;
+}
+@media (max-width: 400px) {
+  .inspector {
+    padding-inline: 12px;
+  }
+  .inspector th,
+  .inspector td {
+    padding-inline: 4px;
+    font-size: 0.875rem;
+  }
+}

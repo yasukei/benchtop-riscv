@@ -15,6 +15,7 @@ function state(overrides: Partial<MachineState> = {}): MachineState {
     pc: 0x8000_0000,
     x: Array<number>(32).fill(0),
     instret: 0,
+    cpu: undefined,
     instruction: 0x13,
     stopReason: undefined,
     ...overrides,

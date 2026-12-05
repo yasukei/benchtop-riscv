@@ -26,7 +26,10 @@ export type {
   TrapReturnInstruction,
 } from "./observation.js";
 export type { StopReason } from "./stop-reason.js";
+export { cpuCsrAddresses } from "./protocol.js";
 export type {
+  CpuCsr,
+  CpuSnapshot,
   MachineState,
   MachineStatus,
   MachineToUiMessage,

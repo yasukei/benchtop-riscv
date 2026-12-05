@@ -6,6 +6,7 @@ import { createWorkerHost, supportedIsa, type WorkerScheduler } from "./worker-h
 
 const base = 0x8000_0000;
 const loop = 0x0000006f;
+const wfi = 0x10500073;
 const increment = 0x00108093; // addi x1, x1, 1
 
 type State = Extract<MachineToUiMessage, { type: "state" }>;
@@ -140,8 +141,61 @@ describe("createWorkerHost", () => {
       pc: base,
       x: Array(32).fill(0),
       instret: 0,
+      cpu: {
+        board: "test",
+        privilege: 3,
+        waiting: false,
+        attemptCount: 0n,
+        csrs: {
+          mstatus: 0,
+          mie: 0,
+          mip: 0,
+          mtvec: 0,
+          mepc: 0,
+          mcause: 0,
+          mtval: 0,
+          medeleg: 0,
+          mideleg: 0,
+          stvec: 0,
+          sepc: 0,
+          scause: 0,
+          stval: 0,
+          satp: 0,
+        },
+      },
       instruction: increment,
       stopReason: undefined,
+    });
+  });
+
+  it("snapshots changed CSRs, supervisor privilege and WFI with an exact attempt count", () => {
+    const { host, load, state } = setup();
+    load(
+      makeElf({
+        words: [
+          0x08000093, // addi x1, x0, 128
+          0x30509073, // csrw mtvec, x1
+          0x00100093, // addi x1, x0, 1
+          0x00b09093, // slli x1, x1, 11
+          0x30009073, // csrw mstatus, x1 (MPP = S-mode)
+          0x00000097, // auipc x1, 0
+          0x01008093, // addi x1, x1, 16 (address of wfi)
+          0x34109073, // csrw mepc, x1
+          0x30200073, // mret
+          wfi,
+        ],
+      }),
+    );
+    host.handle({ type: "step", requestId: 3, count: 12 });
+    expect(state()).toMatchObject({
+      instret: 10,
+      cpu: {
+        board: "test",
+        privilege: 1,
+        waiting: true,
+        attemptCount: 12n,
+        csrs: { mstatus: 0x80, mtvec: 0x80, mepc: base + 36 },
+      },
     });
   });
 
@@ -413,6 +467,7 @@ describe("createWorkerHost", () => {
       pc: 0,
       x: Array(32).fill(0),
       instret: 0,
+      cpu: undefined,
       instruction: undefined,
       stopReason: undefined,
     });
@@ -557,6 +612,17 @@ describe("Worker virt board", () => {
     expect(board.hart.instret).toBe(0);
     expect(load).toHaveBeenCalledTimes(2);
     expect(load.mock.calls[1]![0]).toBe(load.mock.calls[0]![0]);
+  });
+
+  it("publishes idle before sleeping even within the snapshot interval", () => {
+    const { host, state, scheduler } = setup();
+    host.handle(makeBoot([wfi, loop]));
+    host.handle({ type: "run", requestId: 3 });
+    expect(state().cpu).toMatchObject({ board: "virt", privilege: 3, waiting: false });
+    scheduler.tick();
+    expect(state().cpu).toMatchObject({ board: "virt", privilege: 3, waiting: true });
+    expect(scheduler.tasks).toHaveLength(0);
+    expect(scheduler.time).toBe(0);
   });
 
   it("posts one UART batch per slice even between state snapshots", () => {
@@ -731,7 +797,6 @@ describe("Worker virt board", () => {
 describe("Worker virt board pacing", () => {
   const attemptsPerMs = 100_000n;
   const horizonMs = 60_000;
-  const wfi = 0x10500073;
   const createVirtBoard = machine.createVirtBoard;
 
   function setupVirt(words: number[] = [loop], steps = 0) {

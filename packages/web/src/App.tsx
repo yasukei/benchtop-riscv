@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { Inspector } from "./Inspector.js";
 import { LinuxTerminal } from "./LinuxTerminal.js";
 import type { MachineClient } from "./machine-client.js";
 import { Workbench } from "./workbench.js";
@@ -85,39 +86,42 @@ export function App({ client }: { client: MachineClient }) {
         <h2 id="instruction-heading">Current instruction</h2>
         <code>{view.instruction}</code>
       </section>
-      <section aria-labelledby="register-heading" className="panel">
-        <h2 id="register-heading">Registers</h2>
-        <p>Highlighted values changed since the previous state.</p>
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">Register</th>
-              <th scope="col">ABI name</th>
-              <th scope="col">Hex value</th>
-            </tr>
-          </thead>
-          <tbody>
-            {view.registers.map((row) => (
-              <tr key={row.name} className={row.changed ? "changed" : undefined}>
-                <th scope="row">{row.name}</th>
-                <td>{row.abi}</td>
-                <td>
-                  <code>{row.value}</code>
-                  {row.changed && (
-                    <>
-                      <span className="change-marker" aria-hidden="true">
-                        {" "}
-                        ●
-                      </span>
-                      <span className="visually-hidden"> changed</span>
-                    </>
-                  )}
-                </td>
+      <div className="machine-state">
+        <section aria-labelledby="register-heading" className="panel">
+          <h2 id="register-heading">Registers</h2>
+          <p>Highlighted values changed since the previous state.</p>
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Register</th>
+                <th scope="col">ABI name</th>
+                <th scope="col">Hex value</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </section>
+            </thead>
+            <tbody>
+              {view.registers.map((row) => (
+                <tr key={row.name} className={row.changed ? "changed" : undefined}>
+                  <th scope="row">{row.name}</th>
+                  <td>{row.abi}</td>
+                  <td>
+                    <code>{row.value}</code>
+                    {row.changed && (
+                      <>
+                        <span className="change-marker" aria-hidden="true">
+                          {" "}
+                          ●
+                        </span>
+                        <span className="visually-hidden"> changed</span>
+                      </>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+        <Inspector cpu={view.cpu} />
+      </div>
     </main>
   );
 }

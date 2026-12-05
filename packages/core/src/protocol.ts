@@ -1,10 +1,38 @@
 // Messages between the UI thread and the machine Worker (ADR 0004). Every message is plain,
 // structured-cloneable data. Image buffers are transferred to the Worker.
 
-import type { ObservationArming, ObservationBatch } from "./observation.js";
+import type { ObservationArming, ObservationBatch, Privilege } from "./observation.js";
 import type { StopReason } from "./stop-reason.js";
 
 export type MachineStatus = "empty" | "loaded" | "running" | "paused" | "halted" | "fault";
+
+/** RV32 CSR addresses read for the CPU state view. */
+export const cpuCsrAddresses = {
+  mstatus: 0x300,
+  mie: 0x304,
+  mip: 0x344,
+  mtvec: 0x305,
+  mepc: 0x341,
+  mcause: 0x342,
+  mtval: 0x343,
+  medeleg: 0x302,
+  mideleg: 0x303,
+  stvec: 0x105,
+  sepc: 0x141,
+  scause: 0x142,
+  stval: 0x143,
+  satp: 0x180,
+} as const;
+
+export type CpuCsr = keyof typeof cpuCsrAddresses;
+
+export interface CpuSnapshot {
+  board: "test" | "virt";
+  privilege: Privilege;
+  waiting: boolean;
+  attemptCount: bigint;
+  csrs: Record<CpuCsr, number | undefined>;
+}
 
 /** A snapshot, with zeroed registers and PC before an image is loaded. */
 export interface MachineState {
@@ -12,6 +40,7 @@ export interface MachineState {
   pc: number;
   x: number[];
   instret: number;
+  cpu: CpuSnapshot | undefined;
   instruction: number | undefined;
   stopReason: StopReason | undefined;
 }

@@ -73,6 +73,7 @@ describe("MachineClient", () => {
         pc: 0x8000_0004,
         x: Array(32).fill(0),
         instret: 1,
+        cpu: undefined,
         instruction: undefined,
         stopReason: { kind: "budget" },
       },
@@ -178,6 +179,7 @@ it("collects events without subscribers and clears them only on a new machine ge
     pc: 0x8000_0004,
     x: Array<number>(32).fill(0),
     instret: 1,
+    cpu: undefined,
     instruction: undefined,
     stopReason: { kind: "budget" },
   } as const;
