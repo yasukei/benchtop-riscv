@@ -10,7 +10,7 @@ Until 1.0.0, any release may break compatibility.
 
 ### Changed
 
-- The browser keeps Linux guest timers in step with real time when the host can keep up. Idle guests let the Worker sleep and free up the host CPU.
+- The browser keeps Linux guest timers in step with real time when the host can keep up. The Worker sleeps between idle guest deadlines to reduce host CPU use.
 - `wfi` waits for a locally enabled interrupt. The hart can skip idle attempts to the next device deadline within its run budget.
 
 ## [0.3.0] - 2026-12-03
