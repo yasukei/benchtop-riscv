@@ -128,11 +128,12 @@ locale and stored with `gzip -n -9`. Each line holds three space-separated field
 The first two are the fixed-width 32-bit hexadecimal link address and the hexadecimal
 byte size, followed by the symbol name.
 
-Lookup uses the half-open byte range `[address, address + size)`. A zero-sized label
-only matches its start address. At a shared address, the longest range wins, then the
-lexically first name if sizes tie. Name lookup retains aliases and uses the lowest
-address for repeated names. Where ranges overlap, address lookup uses the latest
-start that still covers the address.
+Sized symbols cover the half-open byte range `[address, address + size)`. Lookup
+prefers the sized symbol with the latest start that covers the address. A zero-sized
+label covers otherwise unresolved addresses from its start up to the next distinct
+symbol start. The final zero-sized label covers only its own start. At a shared
+address, the longest range wins, with the lexically first name breaking ties. Name
+lookup retains aliases and uses the lowest address for repeated names.
 
 Linux links at `0xc0000000` and the virt board enters its raw image at `0x80400000`.
 To symbolize a PC while executing the kernel image before enabling the MMU, translate

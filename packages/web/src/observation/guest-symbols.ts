@@ -40,14 +40,21 @@ export function parseGuestSymbols(text: string): GuestSymbols {
     return a.name < b.name ? -1 : 1;
   });
   const names = new Map<string, GuestSymbol>();
-  const ranges: SymbolRange[] = [];
+  const canonical: GuestSymbol[] = [];
   for (const symbol of symbols) {
     if (!names.has(symbol.name)) names.set(symbol.name, symbol);
-    const previous = ranges.at(-1);
-    if (symbol.address === previous?.symbol.address) continue;
-    const end = symbol.address + Math.max(symbol.size, 1);
-    ranges.push({ symbol, end, maxEnd: Math.max(end, previous?.maxEnd ?? 0) });
+    if (canonical.at(-1)?.address !== symbol.address) canonical.push(symbol);
   }
+
+  let maxEnd = 0;
+  const ranges: SymbolRange[] = canonical.map((symbol, index) => {
+    const end =
+      symbol.size > 0
+        ? symbol.address + symbol.size
+        : (canonical[index + 1]?.address ?? symbol.address + 1);
+    maxEnd = Math.max(end, maxEnd);
+    return { symbol, end, maxEnd };
+  });
 
   return {
     findByName: (name) => names.get(name),
@@ -62,14 +69,16 @@ export function parseGuestSymbols(text: string): GuestSymbols {
         else high = middle;
       }
 
-      // A later label can start inside an earlier function. Try the latest
-      // covering range, stopping as soon as no earlier range can reach the PC.
+      // Keep a label as a fallback while looking for a sized function that covers the PC.
+      let label: GuestSymbol | undefined;
       for (let index = low - 1; index >= 0; index--) {
         const { symbol, end, maxEnd } = ranges[index]!;
         if (address >= maxEnd) break;
-        if (address < end) return { symbol, offset: address - symbol.address };
+        if (address >= end) continue;
+        if (symbol.size > 0) return { symbol, offset: address - symbol.address };
+        label = symbol;
       }
-      return undefined;
+      return label && { symbol: label, offset: address - label.address };
     },
   };
 }

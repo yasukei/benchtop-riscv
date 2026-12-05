@@ -25,20 +25,28 @@ describe("guest symbols", () => {
     expect(table.lookup(fn.address + offset)).toEqual({ symbol: fn, offset });
   });
 
-  it.each([0xbfff_ffff, 0xc000_000c, 0xc000_0014, 0xc000_0019])(
+  it.each([0xbfff_ffff, 0xc000_0014])(
     "leaves addresses outside the symbol ranges unresolved (%i)",
     (address) => {
       expect(table.lookup(address)).toBeUndefined();
     },
   );
 
-  it("covers a zero-sized label at its start only, even inside a function", () => {
-    expect(table.lookup(0xc000_0008)).toEqual({
-      symbol: { address: 0xc000_0008, size: 0, name: "label" },
-      offset: 0,
-    });
+  it("prefers the sized function where a zero-sized label overlaps it", () => {
+    expect(table.lookup(0xc000_0008)).toEqual({ symbol: fn, offset: 8 });
     expect(table.lookup(0xc000_0009)).toEqual({ symbol: fn, offset: 9 });
-    expect(table.lookup(0xc000_0018)?.symbol.name).toBe("finish");
+  });
+
+  it("uses a zero-sized label for uncovered addresses up to the next symbol", () => {
+    const label = { address: 0xc000_0008, size: 0, name: "label" };
+    expect(table.lookup(0xc000_000c)).toEqual({ symbol: label, offset: 4 });
+    expect(table.lookup(0xc000_000f)).toEqual({ symbol: label, offset: 7 });
+    expect(table.lookup(0xc000_0010)).toMatchObject({ symbol: { name: "next" }, offset: 0 });
+  });
+
+  it("uses only the start address for a final zero-sized label", () => {
+    expect(table.lookup(0xc000_0018)).toMatchObject({ symbol: { name: "finish" }, offset: 0 });
+    expect(table.lookup(0xc000_0019)).toBeUndefined();
   });
 
   it("chooses the lowest address for duplicate names", () => {

@@ -47,9 +47,16 @@ describe("committed RV32 Linux fixtures", () => {
     expect(startKernel?.address).toBe(startKernelAddress);
     expect(table.lookup(startKernelAddress)).toEqual({ symbol: startKernel, offset: 0 });
     expect(table.lookup(startKernelAddress + 4)).toEqual({ symbol: startKernel, offset: 4 });
+
+    // The canonical sized symbol at this address is the first same-size alias.
+    const strcmp = table.findByName("__pi_strcmp");
+    expect(strcmp).toMatchObject({ address: 0xc02d_9af0, size: 0xa0 });
+    const strcmpLabel = table.findByName("strcmp_zbb");
+    expect(strcmpLabel).toMatchObject({ address: 0xc02d_9b1c, size: 0 });
+    expect(table.lookup(strcmpLabel!.address)).toEqual({ symbol: strcmp, offset: 0x2c });
   });
 
-  it("resolves the pinned OpenSBI entry and a firmware function from the virt load base", () => {
+  it("resolves the pinned OpenSBI entry, functions and trap handler from the virt load base", () => {
     const table = parseGuestSymbols(gunzipSync(read("fw_dynamic.sym.gz")).toString("utf8"));
     const loadBias = 0x8000_0000; // Raw firmware load base minus the zero link base.
     const entry = table.findByName("_fw_start");
@@ -60,6 +67,15 @@ describe("committed RV32 Linux fixtures", () => {
     expect(init).toBeDefined();
     const runtimeAddress = loadBias + init!.address + 4;
     expect(table.lookup(runtimeAddress - loadBias)).toEqual({ symbol: init, offset: 4 });
+
+    const trap = table.findByName("_trap_handler");
+    expect(trap).toMatchObject({ address: 0x408, size: 0 });
+    expect(table.lookup(0x8000_040c - loadBias)).toEqual({ symbol: trap, offset: 4 });
+    expect(table.lookup(0x8000_0594 - loadBias)).toEqual({ symbol: trap, offset: 0x18c });
+    expect(table.lookup(0x8000_0598 - loadBias)).toMatchObject({
+      symbol: { name: "_trap_handler_hyp" },
+      offset: 0,
+    });
   });
 
   it("records the single-hart firmware allocation below the kernel", () => {
