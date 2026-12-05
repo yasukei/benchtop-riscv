@@ -1,4 +1,4 @@
-import { Fragment, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Privilege } from "@benchtop-riscv/core";
 import { privilegeModes } from "./observation/cpu-state.js";
 import type { ObservationHistorySnapshot } from "./observation/history.js";
@@ -12,8 +12,12 @@ export interface TrapTimelineProps {
 }
 
 const privileges = [0, 1, 3] as const;
+const refreshIntervalMs = 100;
 
-export function TrapTimeline({ generation, ...props }: TrapTimelineProps) {
+export const TrapTimeline = memo(function TrapTimeline({
+  generation,
+  ...props
+}: TrapTimelineProps) {
   const [open, setOpen] = useState(false);
   return (
     <details className="trap-timeline" onToggle={(event) => setOpen(event.currentTarget.open)}>
@@ -21,24 +25,35 @@ export function TrapTimeline({ generation, ...props }: TrapTimelineProps) {
       <TimelineContents key={generation} open={open} {...props} />
     </details>
   );
-}
+});
 
 function TimelineContents({
   getObservation,
   open,
   rate,
 }: Omit<TrapTimelineProps, "generation"> & { open: boolean }) {
+  const [snapshot, setSnapshot] = useState<ObservationHistorySnapshot>();
   const [paused, setPaused] = useState<ObservationHistorySnapshot>();
   const [kind, setKind] = useState<TimelineKind>();
   const [privilege, setPrivilege] = useState<Privilege>();
   const [page, setPage] = useState(0);
   const list = useRef<HTMLOListElement>(null);
   const followLatest = useRef(true);
-  const history = open ? (paused ?? getObservation()) : undefined;
+  const history = open ? (paused ?? snapshot) : undefined;
   const timeline = useMemo(
     () => history && timelinePage(history, { kind, privilege }, page, rate),
     [history, kind, privilege, page, rate],
   );
+
+  // WFI transitions can publish state several times per timer tick. Sample the
+  // retained history separately so each Worker update does not lay out the list.
+  useEffect(() => {
+    if (!open || paused) return;
+    const refresh = () => setSnapshot(getObservation());
+    refresh();
+    const timer = window.setInterval(refresh, refreshIntervalMs);
+    return () => window.clearInterval(timer);
+  }, [getObservation, open, paused]);
 
   const visiblePage = timeline?.page;
   useLayoutEffect(() => {
