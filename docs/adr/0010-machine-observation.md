@@ -184,8 +184,10 @@ Trim old records within each group's history, keep their gaps meaningful relativ
 to retained records, and invalidate pending pairings when their required history
 is lost. Show recorder drops by kind. Keep arming boundaries in the retained
 history and replay them along with records and gaps. Between any two retained
-records, coalesce arming boundaries into a single mask of the kinds whose coverage
-changed. Apply the same bound before the first and after the last retained record.
+records, coalesce arming boundaries by taking the union of the kinds changed at
+each boundary. A kind that is disarmed and rearmed within the interval still
+marks a coverage interruption, so decoders end pending pairings that depend on
+that kind. Apply the same bound before the first and after the last retained record.
 
 ### Performance targets
 
