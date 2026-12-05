@@ -1,10 +1,39 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { expect, test } from "@playwright/test";
+import { expect, test, type APIResponse, type Response } from "@playwright/test";
+import { linuxImageFiles } from "../src/linux-images.js";
 
 const fixture = new URL("../../../tests/fixtures/linux-rv32/", import.meta.url);
 const bootTimeout = 120_000;
 const prompt = "benchtop-riscv:#";
+
+async function readLinuxAssets(baseURL: string) {
+  const manifest = await readFile(new URL("SHA256SUMS", fixture));
+  const key = createHash("sha256").update(manifest).digest("hex");
+  const digests = new Map(
+    manifest
+      .toString("utf8")
+      .trimEnd()
+      .split("\n")
+      .map((line) => {
+        const [digest, file] = line.split("  ");
+        return [file, digest] as const;
+      }),
+  );
+  return { directory: new URL(`linux/${key}/`, baseURL), digests };
+}
+
+async function expectAssetDigest(response: Response | APIResponse, digest: string | undefined) {
+  const url = response.url();
+  expect(response.ok(), url).toBe(true);
+  expect(response.headers()["content-encoding"], url).toBeUndefined();
+  expect(
+    createHash("sha256")
+      .update(await response.body())
+      .digest("hex"),
+    url,
+  ).toBe(digest);
+}
 
 test("boots the pinned Linux guest and runs a command in its terminal", async ({
   page,
@@ -18,13 +47,8 @@ test("boots the pinned Linux guest and runs a command in its terminal", async ({
   const status = page.getByLabel("Execution status");
 
   const pages = new URL(baseURL!).pathname === "/benchtop-riscv/";
-  const manifest = await readFile(new URL("SHA256SUMS", fixture));
-  const key = createHash("sha256").update(manifest).digest("hex");
-  const digests = manifest
-    .toString("utf8")
-    .trimEnd()
-    .split("\n")
-    .map((line) => line.split("  "));
+  const { directory, digests } = await readLinuxAssets(baseURL!);
+  const bootUrls = linuxImageFiles.map((file) => new URL(file, directory).href);
   const requested: string[] = [];
   page.on("request", (request) => {
     if (new URL(request.url()).pathname.includes("/linux/")) requested.push(request.url());
@@ -35,17 +59,9 @@ test("boots the pinned Linux guest and runs a command in its terminal", async ({
   expect(requested).toEqual([]);
 
   const checks = pages
-    ? digests.map(async ([digest, file]) => {
-        const url = new URL(`linux/${key}/${file}`, baseURL);
-        const response = await page.waitForResponse((item) => item.url() === url.href);
-        expect(response.ok(), url.href).toBe(true);
-        expect(response.headers()["content-encoding"], url.href).toBeUndefined();
-        expect(
-          createHash("sha256")
-            .update(await response.body())
-            .digest("hex"),
-          url.href,
-        ).toBe(digest);
+    ? linuxImageFiles.map(async (file, index) => {
+        const response = await page.waitForResponse((item) => item.url() === bootUrls[index]);
+        await expectAssetDigest(response, digests.get(file));
       })
     : [];
   const started = performance.now();
@@ -106,6 +122,15 @@ test("boots the pinned Linux guest and runs a command in its terminal", async ({
   await expect(rows.filter({ hasText: prompt })).toHaveText(prompt, { timeout: bootTimeout });
   await expect(status).toHaveText("running");
   expect(requested).toHaveLength(4);
+  expect(requested.toSorted()).toEqual(bootUrls.toSorted());
+});
+
+test("serves both pinned Linux symbol tables", async ({ request, baseURL }) => {
+  const { directory, digests } = await readLinuxAssets(baseURL!);
+  for (const file of ["vmlinux.sym.gz", "fw_dynamic.sym.gz"]) {
+    const response = await request.get(new URL(file, directory).href);
+    await expectAssetDigest(response, digests.get(file));
+  }
 });
 
 test("reports a Linux download failure and leaves ELF loading available", async ({ page }) => {
