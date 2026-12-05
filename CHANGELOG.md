@@ -8,6 +8,10 @@ Until 1.0.0, any release may break compatibility.
 
 ## [Unreleased]
 
+### Added
+
+- Read-only hart inspection for privilege, CSRs, instruction attempts and guest virtual memory.
+
 ### Changed
 
 - The browser keeps Linux guest timers in step with real time when the host can keep up. The Worker sleeps between idle guest deadlines to reduce host CPU use.

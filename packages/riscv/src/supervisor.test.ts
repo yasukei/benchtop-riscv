@@ -1,7 +1,7 @@
 import { SupervisorInterrupt } from "@benchtop-riscv/core";
 import { describe, expect, it } from "vitest";
 import { encodeI } from "./encoding.test-support.js";
-import { program } from "./hart.test-support.js";
+import { program, snapshotCsrs } from "./hart.test-support.js";
 
 const status = 0x300;
 const sstatus = 0x100;
@@ -80,6 +80,62 @@ function fixture(vectorMode = 0) {
   write(0x105, stvec | vectorMode);
   return { hart, stepAt, write, read, enter, trap };
 }
+
+describe("hart CSR inspection", () => {
+  it.each(["M", "S", "U"] as const)("reads the current CSR values in %s-mode", (privilege) => {
+    const { hart, write, enter } = fixture();
+    const source = hart.connectInterruptSource(() => {});
+    hart.connectTimeSource({ readTime: () => 0x2_0000_0000n + source.getAttemptCount() });
+
+    const initialCsrs = [
+      [0x180, 0x8000_0001], // satp
+      [0x342, 0x8000_0007], // mcause
+      [0x142, 8], // scause
+      [0x340, 0x8000_0100], // mscratch
+      [0xb80, 5], // mcycleh
+      [0xb82, 4], // minstreth
+      [0xb00, 0xffff_fffd], // mcycle
+      [0xb02, 8], // minstret
+    ] as const;
+    for (const [address, value] of initialCsrs) write(address, value);
+    // TVM blocks S-mode satp reads. Both counter-enable CSRs are still zero.
+    enter(privilege, sum | tvm);
+
+    const before = snapshotCsrs(hart);
+    const attempts = hart.getAttemptCount();
+    const retired = hart.instret;
+    expect(hart.privilege).toBe(mode[privilege]);
+    expect(attempts).toBe(BigInt(2 + initialCsrs.length + 3));
+    expect(attempts).toBe(source.getAttemptCount());
+
+    for (const [address, value] of [
+      [status, sum | tvm | mpie],
+      [sstatus, sum],
+      ...initialCsrs.slice(0, 4),
+      [0xb00, 1], // The four attempts after writing mcycle wrap the low word.
+      [0xc00, 1],
+      [0xb80, 6],
+      [0xc80, 6],
+      [0xb02, 11],
+      [0xc02, 11],
+      [0xb82, 4],
+      [0xc82, 4],
+      [0xc01, Number(attempts)],
+      [0xc81, 2],
+      [0x306, 0],
+      [0x106, 0],
+    ] as const) {
+      expect(hart.debugReadCsr(address), `CSR 0x${address.toString(16)}`).toBe(value);
+    }
+    expect(hart.debugReadCsr(0x307)).toBeUndefined();
+    expect(hart.debugReadCsr(0x3a0 + 0.25)).toBeUndefined();
+    expect({ ...hart["csrs"] }).toEqual(before);
+    expect(hart.pc).toBe(entryPc);
+    expect(hart.instret).toBe(retired);
+    expect(hart.getAttemptCount()).toBe(attempts);
+    expect(hart.privilege).toBe(mode[privilege]);
+  });
+});
 
 describe("supervisor CSRs", () => {
   it("masks status fields and aliases only the supervisor fields", () => {

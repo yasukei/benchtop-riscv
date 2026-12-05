@@ -39,7 +39,8 @@ const interruptPriority = [
   SupervisorInterrupt.STIP,
 ] as const;
 
-type Privilege = 0 | 1 | 3;
+/** The architectural U, S and M privilege encodings. */
+export type Privilege = 0 | 1 | 3;
 
 interface ConnectedInterruptSource {
   readonly onDeadline: () => void;
@@ -86,7 +87,7 @@ export class Hart {
   readonly x = new Int32Array(32);
   pc = 0;
   instret = 0;
-  private privilege: Privilege = 3;
+  private currentPrivilege: Privilege = 3;
   private reservation: number | undefined;
   private readonly csrs = new Csrs();
   private timeSource: TimeSource | undefined;
@@ -129,6 +130,19 @@ export class Hart {
     this.timeSource = source;
   }
 
+  get privilege(): Privilege {
+    return this.currentPrivilege;
+  }
+
+  /**
+   * Read a CSR without changing hart state or checking guest access permissions.
+   * Returns undefined when the address has no implemented CSR.
+   */
+  debugReadCsr(address: number): number | undefined {
+    if (address !== (address & 0xfff)) return undefined;
+    return this.csrs.read(address, this.timeSource);
+  }
+
   /** Counts elapsed instruction attempts, including time spent waiting. */
   getAttemptCount(): bigint {
     return this.attemptEpoch + BigInt(this.attemptOffset);
@@ -151,7 +165,7 @@ export class Hart {
     this.x.fill(0);
     this.pc = pc >>> 0;
     this.instret = 0;
-    this.privilege = 3;
+    this.currentPrivilege = 3;
     this.csrs.reset();
     this.reservation = undefined;
     this.waitingForInterrupt = false;
@@ -228,6 +242,59 @@ export class Hart {
     );
   }
 
+  /**
+   * Copy the readable prefix into the caller's buffer and return the byte count.
+   * Use the given guest privilege with the current satp and mstatus.
+   * Only RAM is read, and page-table walks leave PTEs and trap state intact.
+   * The destination must be separate from guest RAM and registers. Returns zero
+   * if it overlaps the register file or the direct RAM window.
+   */
+  debugReadVirtualMemory(address: number, buffer: Uint8Array, privilege: 0 | 1): number {
+    const { satp, mstatus } = this.csrs;
+    const ram = this.ram;
+    if (
+      buffer.buffer === this.x.buffer ||
+      (ram !== undefined &&
+        buffer.buffer === ram.bytes.buffer &&
+        buffer.byteOffset < ram.bytes.byteOffset + ram.bytes.byteLength &&
+        ram.bytes.byteOffset < buffer.byteOffset + buffer.byteLength)
+    ) {
+      return 0;
+    }
+
+    let copied = 0;
+    while (copied < buffer.length && address === address >>> 0) {
+      const physical =
+        satp === 0
+          ? address
+          : translateSv32(this.bus, satp, mstatus, privilege, address, "load", true);
+      if (physical === undefined) break;
+
+      // The translated physical addresses stay contiguous until the next virtual page.
+      const length = Math.min(buffer.length - copied, pageSize - (address % pageSize));
+      let offset = 0;
+      if (ram !== undefined) {
+        const start = physical - ram.base;
+        const end = Math.min(length, ram.bytes.length - start);
+        if (start >= 0) {
+          for (; offset < end; offset++) buffer[copied + offset] = ram.bytes[start + offset]!;
+        }
+      }
+      try {
+        // Use the same RAM-only bus path as the page-table walk outside the direct window.
+        for (; offset < length; offset++) {
+          buffer[copied + offset] = this.bus.load(physical + offset, 1, "page-table");
+        }
+      } catch (error) {
+        if (error instanceof BusError) return copied + offset;
+        throw error;
+      }
+      address += length;
+      copied += length;
+    }
+    return copied;
+  }
+
   private countAttempt(): void {
     this.attemptOffset++;
     this.csrs.countAttempt();
@@ -250,9 +317,9 @@ export class Hart {
     const { mideleg, mstatus } = this.csrs;
     const pending = this.locallyEnabledInterrupts();
     const machine = pending & ~mideleg;
-    if (this.privilege === 3) return (mstatus & mstatusMie) !== 0 ? machine : 0;
+    if (this.currentPrivilege === 3) return (mstatus & mstatusMie) !== 0 ? machine : 0;
     if (machine !== 0) return machine;
-    return this.privilege === 0 || (mstatus & mstatusSie) !== 0 ? pending & mideleg : 0;
+    return this.currentPrivilege === 0 || (mstatus & mstatusSie) !== 0 ? pending & mideleg : 0;
   }
 
   private updateInterruptCheck(): void {
@@ -471,12 +538,12 @@ export class Hart {
           break;
         }
         writesRd = false;
-        if (word === 0x00000073) throw new Trap(8 + this.privilege, 0);
+        if (word === 0x00000073) throw new Trap(8 + this.currentPrivilege, 0);
         if (word === 0x00100073) throw new Trap(3, this.pc);
-        if (word === 0x30200073 && this.privilege === 3) {
+        if (word === 0x30200073 && this.currentPrivilege === 3) {
           const status = this.csrs.mstatus;
-          this.privilege = ((status & mstatusMpp) >>> 11) as Privilege;
-          const cleared = machineTrapStatusMask | (this.privilege === 3 ? 0 : mstatusMprv);
+          this.currentPrivilege = ((status & mstatusMpp) >>> 11) as Privilege;
+          const cleared = machineTrapStatusMask | (this.currentPrivilege === 3 ? 0 : mstatusMprv);
           this.csrs.mstatus = (status & ~cleared) | ((status & mstatusMpie) >>> 4) | mstatusMpie;
           this.updateInterruptCheck();
           next = this.csrs.mepc;
@@ -484,7 +551,7 @@ export class Hart {
         }
         if (word === 0x10200073 && this.canExecuteSupervisor(mstatusTsr)) {
           const status = this.csrs.mstatus;
-          this.privilege = (status & mstatusSpp) !== 0 ? 1 : 0;
+          this.currentPrivilege = (status & mstatusSpp) !== 0 ? 1 : 0;
           this.csrs.mstatus =
             (status & ~(supervisorTrapStatusMask | mstatusMprv)) |
             ((status & mstatusSpie) >>> 4) |
@@ -544,7 +611,7 @@ export class Hart {
   private pagedPrivilege(access: MemoryAccess): 0 | 1 | undefined {
     if (this.csrs.satp === 0) return undefined;
     const status = this.csrs.mstatus;
-    let privilege = this.privilege;
+    let privilege = this.currentPrivilege;
     if (privilege === 3 && access !== "fetch" && (status & mstatusMprv) !== 0) {
       privilege = ((status & mstatusMpp) >>> 11) as Privilege;
     }
@@ -652,22 +719,28 @@ export class Hart {
   }
 
   private canExecuteSupervisor(statusMask: number): boolean {
-    return this.privilege === 3 || (this.privilege === 1 && (this.csrs.mstatus & statusMask) === 0);
+    return (
+      this.currentPrivilege === 3 ||
+      (this.currentPrivilege === 1 && (this.csrs.mstatus & statusMask) === 0)
+    );
   }
 
   private executeCsr(word: number): number {
     const address = f.csr(word);
     const funct3 = f.funct3(word);
     const operation = funct3 & 3;
-    if (operation === 0 || this.privilege < ((address >>> 8) & 3)) {
+    if (operation === 0 || this.currentPrivilege < ((address >>> 8) & 3)) {
       return this.illegal(word);
     }
     // RV32 user counters occupy 0xc00–0xc1f and 0xc80–0xc9f.
     // The low five address bits select the enable bit for either half.
-    if (this.privilege !== 3 && (address & 0xf60) === 0xc00) {
+    if (this.currentPrivilege !== 3 && (address & 0xf60) === 0xc00) {
       const enable = 1 << (address & 31);
       const { mcounteren, scounteren } = this.csrs;
-      if ((mcounteren & enable) === 0 || (this.privilege === 0 && (scounteren & enable) === 0)) {
+      if (
+        (mcounteren & enable) === 0 ||
+        (this.currentPrivilege === 0 && (scounteren & enable) === 0)
+      ) {
         return this.illegal(word);
       }
     }
@@ -709,21 +782,25 @@ export class Hart {
     const trapCause = interrupt ? 0x8000_0000 + cause : cause;
     const status = csrs.mstatus;
     let vector: number;
-    if (this.privilege !== 3 && (delegation & (1 << cause)) !== 0) {
+    if (this.currentPrivilege !== 3 && (delegation & (1 << cause)) !== 0) {
       csrs.sepc = epc;
       csrs.scause = trapCause;
       csrs.stval = value >>> 0;
       csrs.mstatus =
-        (status & ~supervisorTrapStatusMask) | ((status & mstatusSie) << 4) | (this.privilege << 8);
-      this.privilege = 1;
+        (status & ~supervisorTrapStatusMask) |
+        ((status & mstatusSie) << 4) |
+        (this.currentPrivilege << 8);
+      this.currentPrivilege = 1;
       vector = csrs.stvec;
     } else {
       csrs.mepc = epc;
       csrs.mcause = trapCause;
       csrs.mtval = value >>> 0;
       csrs.mstatus =
-        (status & ~machineTrapStatusMask) | ((status & mstatusMie) << 4) | (this.privilege << 11);
-      this.privilege = 3;
+        (status & ~machineTrapStatusMask) |
+        ((status & mstatusMie) << 4) |
+        (this.currentPrivilege << 11);
+      this.currentPrivilege = 3;
       vector = csrs.mtvec;
     }
     const offset = interrupt && (vector & 1) !== 0 ? 4 * cause : 0;

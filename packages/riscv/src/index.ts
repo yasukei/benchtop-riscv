@@ -22,3 +22,4 @@ export {
   immJ,
 } from "./fields.js";
 export { Hart } from "./hart.js";
+export type { Privilege } from "./hart.js";
