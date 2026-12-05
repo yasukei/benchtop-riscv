@@ -73,6 +73,22 @@ test("boots the pinned Linux guest and runs a command in its terminal", async ({
     .poll(async () => (await rows.allTextContents()).map((line) => line.trim()).join("\n"))
     .toMatch(/^a2b\nbenchtop-riscv:#$/m);
 
+  await input.pressSequentially("sleep 2");
+  const sleepStarted = performance.now();
+  await input.press("Enter");
+  await expect
+    .poll(async () => (await rows.allTextContents()).map((line) => line.trim()).join("\n"), {
+      timeout: 10_000,
+      intervals: [20, 50, 100],
+    })
+    .toMatch(/^benchtop-riscv:# sleep 2\nbenchtop-riscv:#$/m);
+  const sleepElapsed = performance.now() - sleepStarted;
+  expect(sleepElapsed).toBeGreaterThanOrEqual(2_000);
+  expect(sleepElapsed).toBeLessThanOrEqual(10_000);
+  console.log(
+    `Linux sleep 2 (${new URL(baseURL!).pathname}): ${(sleepElapsed / 1000).toFixed(2)} s`,
+  );
+
   await expect(input).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(input).not.toBeFocused();

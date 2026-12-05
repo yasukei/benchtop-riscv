@@ -34,6 +34,11 @@ export interface VirtBootImages {
 
 export interface VirtBoard {
   readonly hart: Hart;
+  readonly virtualAttemptsPerSecond: bigint;
+  readonly attemptCount: bigint;
+  readonly waiting: boolean;
+  /** The earliest device deadline as an absolute attempt count. */
+  readonly nextDeadline: bigint | undefined;
   load(images: VirtBootImages): void;
   /** Restore the last successfully loaded images, boot registers and device state. */
   reset(): void;
@@ -149,6 +154,7 @@ function kernelRuntimeSize(bytes: Uint8Array, available: number): number {
 
 class VirtBoardImpl implements VirtBoard {
   readonly hart: Hart;
+  readonly virtualAttemptsPerSecond = virtualAttemptsPerSecond;
   private readonly ram: Ram;
   private readonly clint: Clint;
   private readonly plic: Plic;
@@ -188,6 +194,18 @@ class VirtBoardImpl implements VirtBoard {
     bus.map(this.plic.base, this.plic);
     bus.map(this.uart.base, this.uart);
     this.hart.connectTimeSource(this.clint);
+  }
+
+  get attemptCount(): bigint {
+    return this.hart.getAttemptCount();
+  }
+
+  get waiting(): boolean {
+    return this.hart.waiting;
+  }
+
+  get nextDeadline(): bigint | undefined {
+    return this.hart.nextDeadline;
   }
 
   load(images: VirtBootImages): void {

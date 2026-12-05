@@ -1,3 +1,4 @@
+import { MachineInterrupt } from "@benchtop-riscv/core";
 import type { MachineToUiMessage, StopReason, UiToMachineMessage } from "@benchtop-riscv/core";
 import * as machine from "@benchtop-riscv/machine";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -57,14 +58,40 @@ function makeElf(
   return image;
 }
 
+interface FakeTimer {
+  readonly task: () => void;
+  readonly at: number;
+  canceled: boolean;
+}
+
 class FakeScheduler implements WorkerScheduler {
   readonly tasks: (() => void)[] = [];
+  readonly timers: FakeTimer[] = [];
   time = 0;
   schedule(task: () => void): void {
     this.tasks.push(task);
   }
+  scheduleDelayed(task: () => void, delayMs: number): () => void {
+    expect(delayMs).toBeGreaterThan(0);
+    expect(delayMs).toBeLessThanOrEqual(2 ** 31 - 1);
+    const timer = { task, at: this.time + delayMs, canceled: false };
+    this.timers.push(timer);
+    return () => {
+      timer.canceled = true;
+    };
+  }
   now(): number {
     return this.time;
+  }
+  get nextTimer(): FakeTimer | undefined {
+    return this.timers.find((timer) => !timer.canceled);
+  }
+  fireTimer(): void {
+    const timer = this.nextTimer;
+    expect(timer).toBeDefined();
+    this.time = Math.max(this.time, timer!.at);
+    timer!.canceled = true;
+    timer!.task();
   }
   tick(elapsed = 0): void {
     this.time += elapsed;
@@ -521,7 +548,7 @@ describe("Worker virt board", () => {
 
     scheduler.tick();
     expect(posted.slice(before)).toEqual([{ type: "consoleOutput", bytes: Uint8Array.of(65, 66) }]);
-    scheduler.tick();
+    scheduler.tick(0.1);
     expect(posted).toHaveLength(before + 1);
   });
 
@@ -679,5 +706,330 @@ describe("Worker virt board", () => {
       instret: firmware.length,
       stopReason: { kind: "budget" },
     });
+  });
+});
+
+describe("Worker virt board pacing", () => {
+  const attemptsPerMs = 100_000n;
+  const horizonMs = 60_000;
+  const wfi = 0x10500073;
+  const createVirtBoard = machine.createVirtBoard;
+
+  function setupVirt(words: number[] = [loop], steps = 0) {
+    const board = createVirtBoard({ ramSize: 8 * 1024 * 1024 });
+    vi.spyOn(machine, "createVirtBoard").mockReturnValue(board);
+    const worker = setup();
+    worker.host.handle(makeBoot(words));
+    if (steps > 0) worker.host.handle({ type: "step", count: steps });
+    return { ...worker, board, run: vi.spyOn(board, "run") };
+  }
+
+  it("runs full slices whenever the guest is behind or level", () => {
+    const { board, host, run, scheduler } = setupVirt();
+    host.handle({ type: "run" });
+    scheduler.tick();
+    scheduler.tick(0.2);
+    scheduler.tick(0.2);
+    expect(run.mock.calls).toEqual([[10_000], [10_000], [10_000]]);
+    expect(scheduler.timers).toHaveLength(0);
+    expect(board.attemptCount).toBe(30_000n);
+  });
+
+  it("sleeps for the gap when a busy guest is ahead", () => {
+    const { board, host, run, scheduler } = setupVirt();
+    host.handle({ type: "run" });
+    scheduler.tick();
+    scheduler.tick(0.025);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(scheduler.tasks).toHaveLength(0);
+    expect(scheduler.nextTimer?.at).toBeCloseTo(0.1, 10);
+
+    scheduler.fireTimer();
+    expect(board.attemptCount).toBe(20_000n);
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { duration: 3, deadlines: 5 },
+    { duration: 5_000, deadlines: 1 },
+  ])(
+    "wakes at each of $deadlines deadlines spaced $duration ms apart",
+    ({ duration, deadlines }) => {
+      const { board, host, run, scheduler } = setupVirt(
+        [
+          0x30446073, // csrsi mie, 8 (locally enable MSIP)
+          wfi,
+          increment,
+          0xff9ff06f, // jal x0, -8 (return to wfi)
+        ],
+        2,
+      );
+      const start = board.attemptCount;
+      const interval = BigInt(duration) * attemptsPerMs;
+      const fired: bigint[] = [];
+      const interrupt = board.hart.connectInterruptSource(() => {
+        fired.push(board.attemptCount);
+        interrupt.setPending(MachineInterrupt.MSIP, true);
+        if (fired.length < deadlines) interrupt.setDeadline(board.attemptCount + interval);
+      });
+      interrupt.setDeadline(start + interval);
+      host.handle({ type: "run" });
+
+      for (let index = 1; index <= deadlines; index++) {
+        scheduler.tick();
+        expect(board.waiting).toBe(true);
+        expect(scheduler.tasks).toHaveLength(0);
+        expect(fired).toHaveLength(index - 1);
+        // Permit 0.01 ms of error in host time. The emulated deadline is exact.
+        expect(scheduler.nextTimer?.at).toBeCloseTo(index * duration, 2);
+        scheduler.fireTimer();
+        expect(scheduler.time).toBeCloseTo(index * duration, 2);
+        expect(fired.at(-1)).toBe(start + BigInt(index) * interval);
+        expect(board.hart.x[1]).toBe(index);
+
+        if (index < deadlines) {
+          interrupt.setPending(MachineInterrupt.MSIP, false);
+          scheduler.tick(0.001); // The next busy slice executes the jump and wfi.
+        }
+      }
+      expect(scheduler.timers).toHaveLength(deadlines);
+      expect(run).toHaveBeenCalledTimes(2 * deadlines - 1);
+    },
+  );
+
+  it("waits without a timer when no deadline exists and synchronizes before input reaches UART", () => {
+    const { board, host, run, scheduler } = setupVirt(
+      [
+        0x020040b7, // lui x1, 0x02004 (mtimecmp)
+        0x0000a023, // sw x0, 0(x1)
+        0x0000a223, // sw x0, 4(x1); mtimecmp = 0 has no future transition
+        wfi,
+        loop,
+      ],
+      4,
+    );
+    expect(board.nextDeadline).toBeUndefined();
+    const start = board.attemptCount;
+    const push = vi.spyOn(board, "pushInput").mockImplementation(() => {
+      expect(board.attemptCount).toBe(start + 2_500n * attemptsPerMs);
+      return 1;
+    });
+    host.handle({ type: "run" });
+    scheduler.tick();
+    expect(scheduler.timers).toHaveLength(0);
+    expect(scheduler.tasks).toHaveLength(0);
+    expect(run).not.toHaveBeenCalled();
+
+    scheduler.time = 2_500;
+    const bytes = Uint8Array.of(65);
+    host.handle({ type: "consoleInput", bytes });
+    expect(push).not.toHaveBeenCalled();
+    scheduler.tick();
+    expect(push).toHaveBeenCalledExactlyOnceWith(bytes);
+    scheduler.tick();
+    expect(scheduler.tasks).toHaveLength(0);
+    expect(scheduler.timers).toHaveLength(0);
+  });
+
+  it("cancels a finite wait and advances the clock before delivering console input", () => {
+    const { board, host, scheduler } = setupVirt([wfi, loop], 1);
+    const start = board.attemptCount;
+    const push = vi.spyOn(board, "pushInput").mockImplementation(() => {
+      expect(board.attemptCount).toBe(start + 3_000n * attemptsPerMs);
+      return 1;
+    });
+    host.handle({ type: "run" });
+    scheduler.tick();
+    const timer = scheduler.nextTimer!;
+
+    scheduler.time = 3_000;
+    host.handle({ type: "consoleInput", bytes: Uint8Array.of(65) });
+    expect(timer.canceled).toBe(true);
+    timer.task(); // A callback already queued when the timer was canceled.
+    expect(push).not.toHaveBeenCalled();
+    scheduler.tick();
+    expect(push).toHaveBeenCalledOnce();
+  });
+
+  it("retries queued input if a guest drains the FIFO and re-enters wfi in one slice", () => {
+    const { board, host, scheduler } = setupVirt([
+      0x100000b7, // lui x1, 0x10000 (UART base)
+      ...Array<number>(16).fill(0x0000c103), // lbu x2, 0(x1)
+      wfi,
+      loop,
+    ]);
+    const push = vi.spyOn(board, "pushInput");
+    const bytes = Uint8Array.from({ length: 17 }, (_, index) => index + 1);
+    host.handle({ type: "consoleInput", bytes });
+    host.handle({ type: "run" });
+    scheduler.tick();
+    expect(board.waiting).toBe(true);
+    expect(board.hart.x[2]).toBe(16);
+    expect(push).toHaveBeenCalledExactlyOnceWith(bytes);
+
+    scheduler.tick();
+    expect(push.mock.calls).toEqual([[bytes], [Uint8Array.of(17)]]);
+    expect(push.mock.results[1]?.value).toBe(1);
+    scheduler.tick();
+    expect(scheduler.tasks).toHaveLength(0);
+    expect(scheduler.nextTimer).toBeDefined();
+  });
+
+  it("sleeps when a waiting guest leaves its UART FIFO full", () => {
+    const { board, host, scheduler } = setupVirt([wfi, loop], 1);
+    const push = vi.spyOn(board, "pushInput");
+    host.handle({ type: "consoleInput", bytes: new Uint8Array(17) });
+    host.handle({ type: "run" });
+    scheduler.tick();
+    expect(board.waiting).toBe(true);
+    expect(push).toHaveReturnedWith(16);
+
+    scheduler.tick();
+    expect(scheduler.tasks).toHaveLength(0);
+    expect(scheduler.nextTimer).toBeDefined();
+    scheduler.fireTimer();
+    expect(push).toHaveBeenCalledOnce();
+  });
+
+  it("checks the CLINT counter-wrap deadline only once per horizon", () => {
+    const { board, host, run, scheduler } = setupVirt([wfi, loop], 1);
+    const start = board.attemptCount;
+    expect(board.nextDeadline).toBe(((1n << 64n) - 1n) * 10n);
+    host.handle({ type: "run" });
+    scheduler.tick();
+    for (let checkpoint = 1; checkpoint <= 24; checkpoint++) {
+      expect(scheduler.nextTimer?.at).toBe(checkpoint * horizonMs);
+      scheduler.fireTimer();
+      expect(board.attemptCount).toBe(start + BigInt(checkpoint * horizonMs) * attemptsPerMs);
+      scheduler.tick();
+    }
+    expect(run).toHaveBeenCalledTimes(24);
+    expect(scheduler.timers).toHaveLength(25); // Includes the next outstanding timer.
+  });
+
+  it("services a finite deadline beyond the horizon without input", () => {
+    const { board, host, scheduler } = setupVirt([wfi, loop], 1);
+    const fired = vi.fn(() => expect(scheduler.time).toBe(horizonMs + 42));
+    const interrupt = board.hart.connectInterruptSource(fired);
+    interrupt.setDeadline(board.attemptCount + BigInt(horizonMs + 42) * attemptsPerMs);
+    host.handle({ type: "run" });
+    scheduler.tick();
+    expect(scheduler.nextTimer?.at).toBe(horizonMs);
+    scheduler.fireTimer();
+    expect(fired).not.toHaveBeenCalled();
+    scheduler.tick();
+    expect(scheduler.nextTimer?.at).toBe(horizonMs + 42);
+    scheduler.fireTimer();
+    expect(fired).toHaveBeenCalledOnce();
+  });
+
+  it("preserves the remaining timer duration across a pause", () => {
+    const { board, host, scheduler, state } = setupVirt([wfi, loop], 1);
+    const start = board.attemptCount;
+    const fired = vi.fn();
+    const interrupt = board.hart.connectInterruptSource(fired);
+    interrupt.setDeadline(start + 10_000n * attemptsPerMs);
+    host.handle({ type: "run" });
+    scheduler.tick();
+    expect(scheduler.nextTimer?.at).toBe(10_000);
+
+    scheduler.time = 5_000;
+    host.handle({ type: "pause" });
+    expect(board.attemptCount).toBe(start + 5_000n * attemptsPerMs);
+    expect(state().status).toBe("paused");
+    expect(scheduler.nextTimer).toBeUndefined();
+
+    scheduler.time = 125_000;
+    host.handle({ type: "run" });
+    scheduler.tick();
+    expect(scheduler.nextTimer?.at).toBe(130_000);
+    expect(fired).not.toHaveBeenCalled();
+    scheduler.fireTimer();
+    expect(fired).toHaveBeenCalledOnce();
+  });
+
+  const stopMessages = [
+    { type: "pause" },
+    { type: "reset" },
+    { type: "load", name: "loop.elf", image: makeElf() },
+    makeBoot([increment, loop]),
+  ] satisfies UiToMachineMessage[];
+  it.each(stopMessages)(
+    "cancels a timed sleep on $type and ignores its stale callback",
+    (message) => {
+      const { host, run, scheduler, state } = setupVirt([wfi, loop], 1);
+      host.handle({ type: "run" });
+      scheduler.tick();
+      const timer = scheduler.nextTimer!;
+      host.handle(message);
+      expect(state().status).toBe(message.type === "pause" ? "paused" : "loaded");
+      expect(timer.canceled).toBe(true);
+      expect(scheduler.nextTimer).toBeUndefined();
+
+      host.handle({ type: "run" });
+      timer.task();
+      expect(run).not.toHaveBeenCalled();
+      expect(scheduler.tasks).toHaveLength(1);
+    },
+  );
+
+  it("keeps the virt timer after rejecting an ELF replacement", () => {
+    const { host, load, run, scheduler, state } = setupVirt();
+    host.handle({ type: "run" });
+    scheduler.tick();
+    scheduler.tick();
+    const timer = scheduler.nextTimer!;
+    load(new ArrayBuffer(0));
+    expect(state().status).toBe("running");
+    expect(scheduler.nextTimer).toBe(timer);
+
+    scheduler.fireTimer();
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it("caps an executing guest's catch-up work at 100 ms plus one slice after a host stall", () => {
+    const { board, host, run, scheduler } = setupVirt();
+    // Model a busy board without interpreting ten million instructions under coverage.
+    let attempts = 0n;
+    vi.spyOn(board, "attemptCount", "get").mockImplementation(() => attempts);
+    run.mockImplementation((count) => {
+      attempts += BigInt(count);
+      return { kind: "budget" };
+    });
+    host.handle({ type: "run" });
+    scheduler.tick(10_000);
+    for (let index = 0; index < 1_001; index++) scheduler.tick();
+    expect(scheduler.tasks).toHaveLength(0);
+    expect(scheduler.nextTimer?.at).toBeCloseTo(10_000.1, 10);
+    expect(board.attemptCount).toBe(100n * attemptsPerMs + 10_000n);
+  });
+
+  it("counts a deliberate sleep but drops excess lateness when a timer was throttled", () => {
+    const { board, host, scheduler } = setupVirt([wfi, loop], 1);
+    const interrupt = board.hart.connectInterruptSource(() => {
+      interrupt.setDeadline(board.attemptCount + 5_000n * attemptsPerMs);
+    });
+    interrupt.setDeadline(board.attemptCount + 5_000n * attemptsPerMs);
+    host.handle({ type: "run" });
+    scheduler.tick();
+    scheduler.time = 45_000;
+    scheduler.fireTimer();
+    scheduler.tick();
+    expect(scheduler.nextTimer?.at).toBeCloseTo(49_900, 10);
+  });
+
+  it("re-anchors a busy virt guest on resume", () => {
+    const { board, host, run, scheduler } = setupVirt();
+    host.handle({ type: "run" });
+    scheduler.tick();
+    scheduler.tick();
+    host.handle({ type: "pause" });
+    scheduler.time = 10_000;
+    host.handle({ type: "run" });
+    scheduler.tick();
+    scheduler.tick();
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(board.attemptCount).toBe(20_000n);
+    expect(scheduler.nextTimer?.at).toBeCloseTo(10_000.1, 10);
   });
 });
