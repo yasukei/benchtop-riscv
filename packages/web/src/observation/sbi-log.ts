@@ -4,6 +4,7 @@ import { decodeSbiCall, decodeSbiResult } from "./sbi-calls.js";
 
 const trapMask = (1 << ObservationKind.TrapEntry) | (1 << ObservationKind.TrapReturn);
 const callCapacity = 512;
+const pageSize = 40;
 
 interface SbiCall extends ReturnType<typeof decodeSbiCall> {
   readonly sequence: bigint;
@@ -16,6 +17,21 @@ export interface SbiLogSnapshot {
   readonly droppedEntries: bigint;
   readonly droppedReturns: bigint;
   readonly evicted: bigint;
+}
+
+/** Page zero starts with the newest call. */
+export function sbiLogPage(snapshot: SbiLogSnapshot, page: number) {
+  const total = snapshot.calls.length;
+  const offset = page * pageSize;
+  const last = Math.min(offset + pageSize, total);
+  return {
+    calls: snapshot.calls.slice(total - last, Math.max(0, total - offset)).reverse(),
+    first: offset < last ? offset + 1 : 0,
+    last,
+    total,
+    hasOlder: last < total,
+    hasNewer: page > 0,
+  };
 }
 
 /** Keeps SBI calls independently of raw trap history, including while the view is closed. */

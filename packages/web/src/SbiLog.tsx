@@ -1,5 +1,6 @@
 import { memo, useEffect, useState } from "react";
 import { formatAttemptSeconds } from "./format.js";
+import { sbiLogPage } from "./observation/sbi-log.js";
 import type { SbiLogSnapshot } from "./observation/sbi-log.js";
 
 export interface SbiLogProps {
@@ -8,7 +9,6 @@ export interface SbiLogProps {
   getSbiLog: () => SbiLogSnapshot;
 }
 
-const pageSize = 40;
 const refreshIntervalMs = 100;
 
 export const SbiLog = memo(function SbiLog({ generation, ...props }: SbiLogProps) {
@@ -36,10 +36,8 @@ function SbiLogContents({ rate, getSbiLog }: Omit<SbiLogProps, "generation">) {
 
   const snapshot = history?.snapshot ?? live;
   const page = history?.page ?? 0;
-  const { calls, droppedEntries, droppedReturns, evicted } = snapshot;
-  const end = calls.length - page * pageSize;
-  const start = Math.max(0, end - pageSize);
-  const visible = calls.slice(start, end).reverse();
+  const { droppedEntries, droppedReturns, evicted } = snapshot;
+  const { calls, first, last, total, hasOlder, hasNewer } = sbiLogPage(snapshot, page);
 
   return (
     <>
@@ -48,26 +46,23 @@ function SbiLogContents({ rate, getSbiLog }: Omit<SbiLogProps, "generation">) {
         returns
       </p>
       {evicted > 0n && <p>Older SBI calls removed from this log: {evicted.toString()}</p>}
-      {visible.length === 0 ? (
+      {calls.length === 0 ? (
         <p>No SBI calls recorded.</p>
       ) : (
         <>
-          {calls.length > pageSize && (
+          {(hasOlder || hasNewer) && (
             <div className="timeline-controls">
-              <button
-                disabled={start === 0}
-                onClick={() => setHistory({ snapshot, page: page + 1 })}
-              >
+              <button disabled={!hasOlder} onClick={() => setHistory({ snapshot, page: page + 1 })}>
                 Older calls
               </button>
               <button
-                disabled={page === 0}
+                disabled={!hasNewer}
                 onClick={() => setHistory(page === 1 ? undefined : { snapshot, page: page - 1 })}
               >
                 Newer calls
               </button>
               <p>
-                Calls {calls.length - end + 1}–{calls.length - start} of {calls.length}
+                Calls {first}–{last} of {total}
               </p>
             </div>
           )}
@@ -78,7 +73,7 @@ function SbiLogContents({ rate, getSbiLog }: Omit<SbiLogProps, "generation">) {
             className="timeline-entries"
             tabIndex={0}
           >
-            {visible.map((call) => (
+            {calls.map((call) => (
               <li key={call.sequence.toString()}>
                 <div className="timeline-entry-heading">
                   <strong>{call.name}</strong>

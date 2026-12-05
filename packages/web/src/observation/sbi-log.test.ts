@@ -2,6 +2,7 @@ import { defaultObservationMask, ObservationKind } from "@benchtop-riscv/core";
 import type { ObservationBatch, ObservationEvent } from "@benchtop-riscv/core";
 import { expect, it } from "vitest";
 import { ObservationHistory } from "./history.js";
+import { sbiLogPage } from "./sbi-log.js";
 
 const { TrapEntry, TrapReturn, WfiWake } = ObservationKind;
 const epc = 0xc0000000;
@@ -159,3 +160,30 @@ it("retains only the newest calls and counts the evictions", () => {
   expect(calls.at(-1)?.sequence).toBe(512n);
   expect(evicted).toBe(1n);
 });
+
+it.each([
+  { total: 45, page: 0, first: 1, last: 40, hasOlder: true, hasNewer: false },
+  { total: 45, page: 1, first: 41, last: 45, hasOlder: false, hasNewer: true },
+  { total: 80, page: 1, first: 41, last: 80, hasOlder: false, hasNewer: true },
+])(
+  "shows calls $first–$last of $total in newest-first order on page $page",
+  ({ total, page, first, last, hasOlder, hasNewer }) => {
+    const history = new ObservationHistory();
+    history.accept(
+      batch(
+        BigInt(total),
+        Array.from({ length: total }, (_, index) => call(BigInt(index))),
+      ),
+    );
+    const snapshot = history.sbiSnapshot();
+
+    const { calls, ...range } = sbiLogPage(snapshot, page);
+
+    expect(range).toEqual({ first, last, total, hasOlder, hasNewer });
+    expect(calls.map(({ sequence }) => sequence)).toEqual(
+      Array.from({ length: last - first + 1 }, (_, index) => BigInt(total - first - index)),
+    );
+    expect(snapshot.calls[0]?.sequence).toBe(0n);
+    expect(snapshot.calls.at(-1)?.sequence).toBe(BigInt(total - 1));
+  },
+);
