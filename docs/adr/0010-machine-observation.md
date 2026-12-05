@@ -229,6 +229,12 @@ change to this decision in a new ADR.
 
 ## Consequences
 
+With observation disabled, each event site costs one callback check. RAM keeps
+its fast path, and `run()` and `step()` retain one threshold comparison per attempt.
+An armed PC sampler runs the slow path and recomputes the threshold at each
+running sample point. WFI skips count covered sample points in bulk. Syscall
+capture can copy up to 256 bytes per captured U-mode `ecall`.
+
 Execution and attempt-driven time follow ADR 0003 with the same inputs and budgets
 for any armed mask. ADR 0008's source ordering and interrupt eligibility still
 govern execution. Its numeric slow-path threshold can also schedule passive work,
