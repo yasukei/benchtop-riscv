@@ -417,6 +417,16 @@ export function createWorkerHost(
             execute(message.count);
           }
           break;
+        case "walkTranslation": {
+          const hart = program?.board.hart;
+          post({
+            type: "translationWalk",
+            requestId: message.requestId,
+            generation,
+            walk: hart?.debugWalkTranslation(message.address ?? hart.pc, message.access),
+          });
+          return;
+        }
         case "setObservationMask": {
           const wasSampling = recorder.sampling;
           const arming = recorder.setMask(message.mask);

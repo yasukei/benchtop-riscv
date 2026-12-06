@@ -13,6 +13,7 @@ export function nextConnection(current: Connection, event: ClientEvent): Connect
     case "state":
     case "loadError":
     case "consoleOutput":
+    case "translationWalk":
       return current;
   }
 }

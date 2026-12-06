@@ -9,9 +9,11 @@ import type {
   Bus,
   HartObserver,
   InterruptSource,
+  MemoryAccess,
   Privilege,
   RamWindow,
   StopReason,
+  Sv32Walk,
   TimeSource,
   TrapReturnInstruction,
 } from "@benchtop-riscv/core";
@@ -24,15 +26,17 @@ import {
   mstatusMpie,
   mstatusMpp,
   mstatusMprv,
+  mstatusMxr,
   mstatusSie,
   mstatusSpie,
   mstatusSpp,
+  mstatusSum,
   mstatusTsr,
   mstatusTvm,
   mstatusTw,
+  satpPpnMask,
 } from "./csrs.js";
-import { accessFaultCause, pageSize, translateSv32 } from "./sv32.js";
-import type { MemoryAccess } from "./sv32.js";
+import { accessFaultCause, inspectSv32, pageSize, translateSv32 } from "./sv32.js";
 
 const budgetStop: StopReason = { kind: "budget" };
 // Each epoch contains a whole number of profile intervals, so the grid also starts at offset zero.
@@ -264,6 +268,33 @@ export class Hart {
       access,
       true,
     );
+  }
+
+  /** Explain translation in the current address space without executing the access. */
+  debugWalkTranslation(address: number, access: MemoryAccess): Sv32Walk | undefined {
+    if (address !== address >>> 0) return undefined;
+    const { satp, mstatus } = this.csrs;
+    const mode = satp === 0 ? "Bare" : "Sv32";
+    const pagedPrivilege = this.pagedPrivilege(access);
+    const details: Pick<Sv32Walk, "steps" | "outcome"> =
+      pagedPrivilege === undefined
+        ? {
+            steps: [],
+            outcome: { kind: "physical", reason: mode === "Bare" ? "bare" : "machine", address },
+          }
+        : inspectSv32(this.bus, satp, mstatus, pagedPrivilege, address, access);
+    return {
+      address,
+      access,
+      mode,
+      rootPpn: satp & satpPpnMask,
+      privilege: this.currentPrivilege,
+      pagedPrivilege,
+      sum: (mstatus & mstatusSum) !== 0,
+      mxr: (mstatus & mstatusMxr) !== 0,
+      mprv: (mstatus & mstatusMprv) !== 0,
+      ...details,
+    };
   }
 
   /**

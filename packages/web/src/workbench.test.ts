@@ -1,10 +1,12 @@
 import {
+  cpuCsrAddresses,
   defaultObservationMask,
   mmioAccessMask,
   ObservationKind,
   pcSampleMask,
 } from "@benchtop-riscv/core";
 import type {
+  CpuSnapshot,
   MachineState,
   MachineStatus,
   MachineToUiMessage,
@@ -531,6 +533,101 @@ it("matches observation replies independently of workbench commands", () => {
   expect(workbench.getSnapshot().controls.step).toBe(false);
   snapshot({ status: "paused" }, stepRequest);
   expect(workbench.getSnapshot().controls.step).toBe(true);
+});
+
+describe("translation walk requests", () => {
+  const cpu: CpuSnapshot = {
+    board: "test",
+    privilege: 3,
+    waiting: false,
+    attemptCount: 0n,
+    csrs: Object.fromEntries(
+      Object.keys(cpuCsrAddresses).map((name) => [name, 0]),
+    ) as CpuSnapshot["csrs"],
+  };
+
+  it("accepts only the newest walk for the current machine generation", () => {
+    const { workbench, emit, snapshot, send, requestId } = setup();
+    const hart = createTestBoard().hart;
+
+    workbench.walkTranslation();
+    expect(send).toHaveBeenLastCalledWith({ type: "hello" });
+    snapshot({ cpu });
+    workbench.walkTranslation();
+    const first = requestId();
+    expect(send).toHaveBeenLastCalledWith({
+      type: "walkTranslation",
+      requestId: first,
+      access: "fetch",
+    });
+
+    workbench.setWalkAccess("store");
+    workbench.setWalkAddress("0x80000004");
+    workbench.walkTranslation();
+    const second = requestId();
+    const result = hart.debugWalkTranslation(0x8000_0004, "store");
+    expect(send).toHaveBeenLastCalledWith({
+      type: "walkTranslation",
+      requestId: second,
+      access: "store",
+      address: 0x8000_0004,
+    });
+    const pending = workbench.getSnapshot().translation;
+    expect(pending.pending).toBe(true);
+    snapshot({ cpu, pc: 0x8000_0008 }, second);
+    emit({ type: "translationWalk", requestId: first, generation: 0, walk: result });
+    emit({ type: "translationWalk", requestId: second, generation: 1, walk: result });
+    expect(workbench.getSnapshot().translation).toMatchObject({ pending: true, result: undefined });
+
+    emit({ type: "translationWalk", requestId: second, generation: 0, walk: result });
+    expect(workbench.getSnapshot().translation).toMatchObject({
+      pending: false,
+      addressPlaceholder: "0x80000008",
+      result: { address: "0x80000004", access: "Store" },
+    });
+
+    snapshot({ cpu, status: "running" });
+    expect(workbench.getSnapshot().translation.addressPlaceholder).toBe("Current PC");
+    workbench.walkTranslation();
+    const beforeReset = requestId();
+    emit({
+      type: "state",
+      ...state({ cpu }),
+      observation: { generation: 1, nextSequence: 0n, entries: [], dropped: {} },
+    });
+    emit({ type: "translationWalk", requestId: beforeReset, generation: 0, walk: result });
+    expect(workbench.getSnapshot().translation).toMatchObject({
+      pending: false,
+      result: undefined,
+    });
+  });
+
+  it("keeps inspection outside execution controls and clears it on Worker error", () => {
+    const { workbench, emit, snapshot, send, requestId } = setup();
+    snapshot({ cpu });
+
+    workbench.setWalkAddress("0x100000000");
+    workbench.walkTranslation();
+    expect(send).toHaveBeenLastCalledWith({ type: "hello" });
+    expect(workbench.getSnapshot().translation.error).toContain("32-bit address");
+    workbench.setWalkAddress("0");
+    workbench.walkTranslation();
+    expect(workbench.getSnapshot().translation).toMatchObject({ pending: true, error: "" });
+    expect(workbench.getSnapshot().controls.step).toBe(true);
+
+    workbench.command("step");
+    const step = requestId();
+    emit({ type: "translationWalk", requestId: step, generation: 0, walk: undefined });
+    expect(workbench.getSnapshot().controls.step).toBe(false);
+    expect(workbench.getSnapshot().translation.pending).toBe(true);
+
+    emit({ type: "connectionError" });
+    expect(workbench.getSnapshot().translation).toMatchObject({
+      pending: false,
+      available: false,
+      result: undefined,
+    });
+  });
 });
 
 it("clears a recording at its matching Worker reply and loads symbols only on opening the view", async () => {

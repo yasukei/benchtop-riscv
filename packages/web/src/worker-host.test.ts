@@ -138,6 +138,47 @@ describe("createWorkerHost", () => {
     expect(posted).toEqual([{ type: "ready", isa: supportedIsa }]);
   });
 
+  it("replies to a walk with its ID and generation without publishing machine state", () => {
+    const { host, load, posted, state, scheduler } = setup();
+    host.handle({ type: "walkTranslation", requestId: 10, access: "fetch" });
+    expect(posted).toEqual([
+      { type: "translationWalk", requestId: 10, generation: 0, walk: undefined },
+    ]);
+
+    load();
+    host.handle({ type: "step", requestId: 11, count: 1 });
+    const paused = state();
+    const count = posted.length;
+    host.handle({ type: "walkTranslation", requestId: 12, access: "load" });
+    host.handle({ type: "walkTranslation", requestId: 13, access: "store", address: 0 });
+    expect(posted.slice(count)).toMatchObject([
+      {
+        type: "translationWalk",
+        requestId: 12,
+        generation: 1,
+        walk: {
+          address: base + 4,
+          access: "load",
+          steps: [],
+          outcome: { kind: "physical", reason: "bare", address: base + 4 },
+        },
+      },
+      {
+        type: "translationWalk",
+        requestId: 13,
+        generation: 1,
+        walk: {
+          address: 0,
+          access: "store",
+          steps: [],
+          outcome: { kind: "physical", reason: "bare", address: 0 },
+        },
+      },
+    ]);
+    expect(scheduler.tasks).toHaveLength(0);
+    expect(state()).toBe(paused);
+  });
+
   it("loads a real ELF and snapshots all registers and the next instruction", () => {
     const { load, state } = setup();
     load();

@@ -97,7 +97,6 @@ test("inspects the pinned Linux guest across views on one boot", async ({ page }
     await devices.getByText("Devices and interrupts", { exact: true }).click();
   });
 
-  // Future inspector views add steps to this test and share the booted page.
   await test.step("Show the current privilege and its guest layer together", async () => {
     await expect
       .poll(async () =>
@@ -109,6 +108,49 @@ test("inspects the pinned Linux guest across views on one boot", async ({ page }
     });
     await expect(satp.getByRole("code")).toHaveText(/^0x[0-9a-f]{8}$/);
     await expect(satp).toContainText("Sv32");
+  });
+
+  await test.step("Walk the current PC through Linux’s page tables", async () => {
+    const run = page.getByRole("button", { name: "Run", exact: true });
+    const privilege = inspector
+      .getByText("Privilege mode", { exact: true })
+      .locator("..")
+      .getByRole("strong");
+    // A timer interrupt can enter M-mode between requesting a pause and the Worker stopping.
+    await expect
+      .poll(
+        async () => {
+          if (await run.isEnabled()) {
+            await run.click();
+            await expect(privilege).toHaveText(/^[SU]-mode$/);
+          }
+          await page.getByRole("button", { name: "Pause", exact: true }).click();
+          await expect(page.getByLabel("Execution status")).toHaveText("paused");
+          return privilege.innerText();
+        },
+        { timeout: 10_000 },
+      )
+      .toMatch(/^[SU]-mode$/);
+    const pc = await page.getByRole("row", { name: /^pc / }).getByRole("code").innerText();
+    const summary = inspector.getByText("Sv32 address translation", { exact: true });
+    await summary.click();
+    const walk = inspector.getByRole("list", { name: "Translation steps" });
+    await expect(inspector.getByLabel("Virtual address", { exact: true })).toHaveAttribute(
+      "placeholder",
+      pc,
+    );
+    await expect(inspector.getByText(`Instruction fetch at ${pc}`, { exact: false })).toBeVisible();
+    await expect(inspector.getByText("VPN[1]", { exact: true })).toBeVisible();
+    await expect(walk.getByRole("listitem").first()).toContainText("Level 1 page-table entry");
+    const result = walk.locator(":scope > li").last();
+    await expect(result).toContainText(/Physical address 0x[0-9a-f]{8}/);
+    await expect(result).toContainText(/4 KiB page|4 MiB megapage/);
+    if ((await result.textContent())?.includes("4 KiB page")) {
+      await expect(walk.locator(":scope > li").nth(1)).toContainText("Level 0 page-table entry");
+    }
+    await summary.click();
+    await run.click();
+    await expect(page.getByLabel("Execution status")).toHaveText("running");
   });
 
   await test.step("Find a command's user trap and return after opening the timeline", async () => {
@@ -243,6 +285,17 @@ test("inspects machine mode on the bare-metal board", async ({ page }) => {
   await expect(map).toContainText("tohost");
   await expect(map).not.toContainText("PLIC");
   await inspector.getByText("Devices and interrupts", { exact: true }).click();
+
+  const translation = inspector.getByText("Sv32 address translation", { exact: true });
+  await translation.click();
+  const steps = inspector.getByRole("list", { name: "Translation steps" });
+  await expect(steps.getByRole("listitem")).toHaveCount(1);
+  await expect(steps).toContainText("satp selects Bare mode");
+  await inspector.getByLabel("Virtual address", { exact: true }).fill("0x1234");
+  await inspector.getByRole("combobox", { name: "Access type", exact: true }).selectOption("store");
+  await inspector.getByRole("button", { name: "Walk address" }).click();
+  await expect(steps).toContainText("Physical address 0x00001234");
+  await translation.click();
 
   await page.getByRole("button", { name: "Run", exact: true }).click();
   await expect(page.getByLabel("Execution status")).toHaveText("halted · exit code 0 (pass)");

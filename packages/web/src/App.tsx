@@ -128,6 +128,12 @@ export function App({ client }: { client: MachineClient }) {
           getSyscallLog={workbench.getSyscallLog}
           rate={view.virtualAttemptsPerSecond}
           devices={{ view: view.devices, onToggle: (open) => workbench.showDevices(open) }}
+          translation={{
+            view: view.translation,
+            onAddress: (address) => workbench.setWalkAddress(address),
+            onAccess: (access) => workbench.setWalkAccess(access),
+            onWalk: () => workbench.walkTranslation(),
+          }}
           profile={{
             view: view.profile,
             onCommand: (command) => workbench.profileCommand(command),

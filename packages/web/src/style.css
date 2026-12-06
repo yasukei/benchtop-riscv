@@ -192,7 +192,8 @@ td {
 .sbi-call-log,
 .syscall-log,
 .kernel-profile,
-.devices-and-interrupts {
+.devices-and-interrupts,
+.translation-walk {
   margin-bottom: 16px;
 }
 
@@ -212,6 +213,73 @@ td {
 }
 .devices-and-interrupts details {
   margin-block: 6px;
+}
+
+.translation-form {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.translation-form label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.translation-form input,
+.translation-form select {
+  max-width: 100%;
+  font: inherit;
+  padding: 8px;
+}
+.translation-bits,
+.translation-flags,
+.translation-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.translation-bits > div,
+.translation-flags > li {
+  border: 1px solid #7d8da3;
+  border-radius: 4px;
+  padding: 4px 8px;
+}
+.translation-bits dd,
+.translation-legend dd {
+  margin: 0;
+}
+.translation-bits small {
+  display: block;
+}
+.translation-bits dt,
+.translation-legend dt,
+.translation-flags .flag-set {
+  font-weight: 600;
+}
+.translation-steps {
+  padding-inline-start: 24px;
+}
+.translation-steps > li {
+  margin-block: 8px;
+}
+.translation-steps p {
+  margin-block: 2px 6px;
+}
+.translation-flags {
+  list-style: none;
+  padding: 0;
+}
+.translation-flags .flag-set {
+  border-color: currentColor;
+}
+.translation-legend {
+  gap: 4px 12px;
+  font-size: 0.875rem;
+}
+.translation-legend > div {
+  display: flex;
+  gap: 4px;
 }
 
 .kernel-profile .controls {
