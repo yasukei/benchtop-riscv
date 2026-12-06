@@ -5,7 +5,7 @@ import { pipeline } from "node:stream";
 import { defineConfig, type Connect } from "vite";
 import { stagePagesSource } from "../../scripts/linux-rv32/pages-source.js";
 import correspondingSource from "../../tests/fixtures/linux-rv32/corresponding-source.json" with { type: "json" };
-import { linuxImageFiles } from "./src/linux-images.js";
+import { linuxImageFiles, linuxSymbolFiles } from "./src/linux-images.js";
 
 const fixtureDirectory = resolve(import.meta.dirname, "../../tests/fixtures/linux-rv32");
 
@@ -41,7 +41,7 @@ function serveLinuxFiles(
 
 export default defineConfig(({ mode }) => {
   const files = new Map(
-    [...linuxImageFiles, "SHA256SUMS"].map((file) => [
+    [...linuxImageFiles, ...linuxSymbolFiles, "SHA256SUMS"].map((file) => [
       file,
       readFileSync(join(fixtureDirectory, file)),
     ]),

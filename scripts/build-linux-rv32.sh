@@ -7,6 +7,7 @@ umask 022
 if [[ ${1:-} == --help ]]; then
   echo "Usage: $0 OUTPUT_DIR [UNPACKED_SOURCE_ARCHIVE]"
   echo "OUTPUT_DIR must be empty. An unpacked archive supplies the guest sources."
+  echo "Set GUEST_SKIP_SOURCE_ARCHIVE=1 to build guest files without packaging corresponding source."
   echo "Set CONTAINER_RUNTIME to use a runtime other than docker."
   echo "Set GUEST_CA_CERTIFICATES to a PEM trust bundle if the container needs a custom CA."
   exit 0
@@ -71,6 +72,7 @@ container=$("$runtime" create --platform linux/amd64 --hostname buildroot \
   -e "http_proxy=${http_proxy:-${HTTP_PROXY:-}}" \
   -e "https_proxy=${https_proxy:-${HTTPS_PROXY:-}}" \
   -e "no_proxy=${no_proxy:-${NO_PROXY:-}}" \
+  -e "GUEST_SKIP_SOURCE_ARCHIVE=${GUEST_SKIP_SOURCE_ARCHIVE:-0}" \
   --mount "type=bind,src=$scripts,dst=/inputs,readonly" \
   --mount "type=bind,src=$staging,dst=/upstream,readonly" \
   "${mounts[@]}" "$image" /inputs/linux-rv32/build.sh "$release")

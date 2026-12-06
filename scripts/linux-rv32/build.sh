@@ -32,5 +32,7 @@ ce5c4f1205f9729286b569b037649591555f31ca1e03cc504bd3b70b8e58a8d5  linux/linux-6.
 SOURCES
 )
 "${make[@]}"
-"${make[@]}" legal-info
+if [[ ${GUEST_SKIP_SOURCE_ARCHIVE:-0} != 1 ]]; then
+  "${make[@]}" legal-info
+fi
 /inputs/linux-rv32/finish.sh "$release"

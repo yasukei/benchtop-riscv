@@ -1,8 +1,8 @@
 # RV32 Linux guest fixtures
 
 The [corresponding source archive][source] contains the full sources, licenses, applied
-patches, configurations and build scripts for this fixture set. Its URL, SHA-256 and
-compressed size are in [corresponding-source.json](corresponding-source.json).
+patches, configurations and build scripts for the pinned guest binaries. Its URL,
+SHA-256 and compressed size are in [corresponding-source.json](corresponding-source.json).
 
 ## Provenance
 
@@ -33,7 +33,7 @@ BusyBox init starts an interactive ash shell on `ttyS0` without a login.
 From the repository root with Bash, curl, GNU coreutils and Docker:
 
 ```sh
-./scripts/build-linux-rv32.sh /path/to/empty-output
+GUEST_SKIP_SOURCE_ARCHIVE=1 ./scripts/build-linux-rv32.sh /path/to/empty-output
 ```
 
 The pinned [container recipe](../../../scripts/linux-rv32/Dockerfile) uses Debian
@@ -58,8 +58,19 @@ data identified by RISC-V mapping symbols and aligned zero-filled linker padding
 The script stores each raw image with `gzip -n -9` to omit the original filename
 and modification time. The pinned container fixes the gzip OS byte to Unix.
 
-Two fresh container builds with independent toolchains produced byte-identical gzip
-images, firmware footprints and corresponding source archives for this fixture.
+The rebuild writes the three gzip images, the firmware footprint and the two gzip
+symbol tables. To compare them to the committed set, run `sha256sum -c` from the
+output directory with the fixture's `SHA256SUMS` as input.
+
+The corresponding source release remains `linux-rv32-2026.02.1-2`. The symbol tables
+describe the same guest binaries. Two fresh container builds with independent
+toolchains verified the images, footprint and corresponding source archive for that
+release. Two fresh builds for the symbol update reproduced both tables and matched
+the four pinned boot files byte for byte.
+
+`GUEST_SKIP_SOURCE_ARCHIVE=1` skips local archive packaging during fixture
+regeneration. With packaging enabled, the script writes
+`linux-rv32-2026.02.1-local-corr-src.tar.gz` with the current build scripts.
 
 ## Omitted build-tool downloads
 
@@ -108,6 +119,29 @@ The board DTB declares one hart and supplies no OpenSBI heap override. The
 rounds the heap up to `HEAP_BASE_ALIGN`. The probe uses the same RV32 ABI as OpenSBI
 so the TLB entry size comes from the actual structure layout.
 
+## Function symbols
+
+`vmlinux.sym.gz` and `fw_dynamic.sym.gz` come from `vmlinux` and `fw_dynamic.elf`
+in the same pinned build. The cross-toolchain's `nm` extracts defined text symbols
+and weak definitions, omitting RISC-V mapping symbols. The text is sorted in the C
+locale and stored with `gzip -n -9`. Each line holds three space-separated fields.
+The first two are the fixed-width 32-bit hexadecimal link address and the hexadecimal
+byte size, followed by the symbol name.
+
+Sized symbols cover the half-open byte range `[address, address + size)`. Lookup
+prefers the sized symbol with the latest start that covers the address. A zero-sized
+label covers otherwise unresolved addresses from its start up to the next distinct
+symbol start. The final zero-sized label covers only its own start. At a shared
+address, the longest range wins, with the lexically first name breaking ties. Name
+lookup retains aliases and uses the lowest address for repeated names.
+
+Linux links at `0xc0000000` and the virt board enters its raw image at `0x80400000`.
+To symbolize a PC while executing the kernel image before enabling the MMU, translate
+the physical PC by subtracting the load address and adding the linked entry address.
+OpenSBI is position independent and this build links `_fw_start` at `0x00000000`.
+On the virt board, subtract the firmware load base `0x80000000` and add that link
+base to get the address to look up.
+
 ## Stored sizes
 
 | File                      |  Raw bytes |  Stored bytes |
@@ -116,8 +150,10 @@ so the TLB entry size comes from the actual structure layout.
 | `Image.gz`                | 21,490,696 |     1,832,061 |
 | `rootfs.cpio.gz`          |    388,096 |       207,271 |
 | `firmware-footprint.json` |          — |           117 |
-| `SHA256SUMS`              |          — |           330 |
-| **Total**                 |            | **2,138,243** |
+| `vmlinux.sym.gz`          |    391,847 |       123,984 |
+| `fw_dynamic.sym.gz`       |     24,807 |         7,926 |
+| `SHA256SUMS`              |          — |           495 |
+| **Total**                 |            | **2,270,318** |
 
 The corresponding source archive is 166,769,539 bytes (159.04 MiB),
 within the 250 MiB Pages limit in [ADR 0009](../../../docs/adr/0009-linux-guest-image-distribution.md).

@@ -5,6 +5,7 @@ const kernelFile = "Image.gz";
 const initramfsFile = "rootfs.cpio.gz";
 const footprintFile = "firmware-footprint.json";
 export const linuxImageFiles = [firmwareFile, kernelFile, initramfsFile, footprintFile] as const;
+export const linuxSymbolFiles = ["vmlinux.sym.gz", "fw_dynamic.sym.gz"] as const;
 
 export type LinuxBoot = Omit<Extract<UiToMachineMessage, { type: "boot" }>, "requestId">;
 
