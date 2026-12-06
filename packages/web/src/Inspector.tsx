@@ -6,6 +6,8 @@ import { SbiLog } from "./SbiLog.js";
 import type { SbiLogProps } from "./SbiLog.js";
 import { SyscallLog } from "./SyscallLog.js";
 import type { SyscallLogProps } from "./SyscallLog.js";
+import { TranslationWalk } from "./TranslationWalk.js";
+import type { TranslationWalkProps } from "./TranslationWalk.js";
 import { TrapTimeline } from "./TrapTimeline.js";
 import type { TrapTimelineProps } from "./TrapTimeline.js";
 import type { cpuStateView } from "./workbench.js";
@@ -19,10 +21,12 @@ export function Inspector({
   getObservation,
   profile,
   devices,
+  translation,
 }: {
   cpu: ReturnType<typeof cpuStateView>;
   profile: KernelProfileProps;
   devices: DevicesAndInterruptsProps;
+  translation: TranslationWalkProps;
 } & TrapTimelineProps &
   SbiLogProps &
   SyscallLogProps) {
@@ -36,6 +40,7 @@ export function Inspector({
       )}
       <KernelProfile {...profile} />
       <DevicesAndInterrupts {...devices} />
+      <TranslationWalk {...translation} />
       <details open>
         <summary>CPU state</summary>
         {cpu ? (

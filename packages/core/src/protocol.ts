@@ -4,6 +4,7 @@
 import type { DeviceSnapshot } from "./device-state.js";
 import type { ObservationArming, ObservationBatch, Privilege } from "./observation.js";
 import type { StopReason } from "./stop-reason.js";
+import type { MemoryAccess, Sv32Walk } from "./translation.js";
 
 export type MachineStatus = "empty" | "loaded" | "running" | "paused" | "halted" | "fault";
 
@@ -49,7 +50,7 @@ export interface MachineState {
   stopReason: StopReason | undefined;
 }
 
-/** Sent by the UI to the machine Worker. Commands that reply with state carry a request ID. */
+/** Sent by the UI to the machine Worker. Commands with direct replies carry a request ID. */
 export type UiToMachineMessage =
   | { type: "hello" }
   | { type: "load"; requestId: number; name: string; image: ArrayBuffer }
@@ -66,7 +67,9 @@ export type UiToMachineMessage =
   | { type: "pause"; requestId: number }
   | { type: "step"; requestId: number; count: number }
   | { type: "reset"; requestId: number }
-  | { type: "setObservationMask"; requestId: number; mask: number };
+  | { type: "setObservationMask"; requestId: number; mask: number }
+  // Omit the address to walk the PC at the command boundary.
+  | { type: "walkTranslation"; requestId: number; access: MemoryAccess; address?: number };
 
 /** Sent by the machine Worker to the UI. */
 export type MachineToUiMessage =
@@ -79,4 +82,5 @@ export type MachineToUiMessage =
       observationArming?: ObservationArming;
     } & MachineState)
   | { type: "consoleOutput"; bytes: Uint8Array }
-  | { type: "loadError"; requestId: number; code: string; message: string };
+  | { type: "loadError"; requestId: number; code: string; message: string }
+  | { type: "translationWalk"; requestId: number; generation: number; walk: Sv32Walk | undefined };

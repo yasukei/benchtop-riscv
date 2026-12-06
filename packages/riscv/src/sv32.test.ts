@@ -316,6 +316,13 @@ describe("Sv32 debug translation", () => {
     });
 
     expect(hart.debugTranslate(code)).toBeUndefined();
+    expect(hart.debugWalkTranslation(code, "fetch")).toMatchObject({
+      steps: [
+        { level: 1, pteAddress: rootPte(code), nextTable: mmio },
+        { level: 0, pteAddress: leafPte(mmio, code) },
+      ],
+      outcome: { kind: "fault", reason: "pte-unreadable", cause: 1 },
+    });
     expect(readDevice).not.toHaveBeenCalled();
   });
 
@@ -325,6 +332,237 @@ describe("Sv32 debug translation", () => {
     bus.loads.length = 0;
 
     expect(hart.debugTranslate(code)).toBe(code);
+    expect(bus.loads).toEqual([]);
+  });
+});
+
+describe("Sv32 walk inspection", () => {
+  describe.each(["S", "U"] as const)("%s-mode", (mode) => {
+    const cases = [
+      ["fetch", false],
+      ["load", false],
+      ["store", false],
+      ["fetch", true],
+      ["load", true],
+      ["store", true],
+    ] as const;
+
+    it.each(cases)("matches a guest %s with megapage=%s", (access, megapage) => {
+      const f = fixture(execute | (mode === "U" ? user : 0));
+      const { hart, bus, pte, wordAt, put, enter, guest } = f;
+      const leaf = megapage ? rootPte(data) : dataPte;
+      const physical = megapage ? data & 0x3f_ffff : dataPhysical;
+      const global = 1 << 5;
+      pte(
+        leaf,
+        megapage ? 0 : physical,
+        valid | read | write | execute | global | (mode === "U" ? user : 0),
+      );
+      const setRegister = encodeI(0x13, 0, 3, 0, 21);
+      put(physical, access === "fetch" ? setRegister : 21);
+      enter(mode);
+
+      const initial = wordAt(leaf);
+      const memory = bus.bytes.slice();
+      const registers = hart.x.slice();
+      const csrs = snapshotCsrs(hart);
+      const attempts = hart.getAttemptCount();
+      const retired = hart.instret;
+      const waiting = hart.waiting;
+      bus.loads.length = 0;
+
+      const walk = hart.debugWalkTranslation(data, access)!;
+      expect(walk).toMatchObject({
+        address: data,
+        access,
+        mode: "Sv32",
+        rootPpn: root / 4096,
+        privilege: mode === "U" ? 0 : 1,
+        pagedPrivilege: mode === "U" ? 0 : 1,
+        outcome: {
+          kind: "translated",
+          address: physical,
+          megapage,
+          setAccessed: true,
+          setDirty: access === "store",
+        },
+      });
+      expect(walk.steps.map(({ pteAddress }) => pteAddress)).toEqual(
+        megapage ? [rootPte(data)] : [rootPte(data), dataPte],
+      );
+      if (!megapage) {
+        expect(walk.steps[0]).toMatchObject({
+          level: 1,
+          nextTable: dataTable,
+          pte: { value: wordAt(rootPte(data)) },
+        });
+      }
+      expect(walk.steps.at(-1)).toEqual({
+        level: megapage ? 1 : 0,
+        pteAddress: leaf,
+        pte: {
+          value: initial,
+          ppn: megapage ? 0 : physical >>> 12,
+          flags: {
+            V: true,
+            R: true,
+            W: true,
+            X: true,
+            U: mode === "U",
+            G: true,
+            A: false,
+            D: false,
+          },
+        },
+      });
+      expect(bus.loads).toEqual(
+        walk.steps.map(({ pteAddress }) => ({ address: pteAddress, size: 4, kind: "page-table" })),
+      );
+      expect(bus.stores).toEqual([]);
+      expect(bus.bytes).toEqual(memory);
+      expect(hart.x).toEqual(registers);
+      expect(snapshotCsrs(hart)).toEqual(csrs);
+      expect(hart.privilege).toBe(walk.privilege);
+      expect(hart.waiting).toBe(waiting);
+      expect(hart.pc).toBe(code);
+      expect(hart.getAttemptCount()).toBe(attempts);
+      expect(hart.instret).toBe(retired);
+      expect(hart.debugTranslate(data, access)).toBe(physical);
+
+      if (access === "fetch") {
+        hart.pc = data;
+        hart.step();
+        expect(hart.pc).toBe(data + 4);
+      } else {
+        guest(access === "load" ? lw : sw);
+        expect(hart.pc).toBe(code + 4);
+      }
+      if (access === "store") expect(wordAt(physical)).toBe(source);
+      else expect(hart.x[3]).toBe(21);
+      expect(wordAt(leaf)).toBe(initial | accessed | (access === "store" ? dirty : 0));
+      expect(hart.debugWalkTranslation(data, access)?.outcome).toMatchObject({
+        setAccessed: false,
+        setDirty: false,
+      });
+    });
+  });
+
+  it.each([
+    ["S", "load", 0, 0, "invalid-pte", 13],
+    ["S", "store", valid | write, 0, "write-without-read", 15],
+    ["S", "load", valid | accessed, 0, "reserved-pointer-flags", 13],
+    ["S", "load", valid, 0, "pointer-at-last-level", 13],
+    ["U", "fetch", valid | execute, 0, "user-needs-user-page", 12],
+    ["S", "load", valid | read | user, 0, "sum-clear", 13],
+    ["S", "fetch", valid | execute | user, sum, "supervisor-fetch-from-user-page", 12],
+    ["S", "fetch", valid | read, mxr, "permission-denied", 12],
+    ["S", "load", valid | execute, 0, "permission-denied", 13],
+    ["S", "store", valid | execute, mxr, "permission-denied", 15],
+  ] as const)(
+    "reports %s-mode %s flags %i status %i as %s",
+    (mode, access, flags, status, reason, cause) => {
+      const { hart, bus, pte, enter } = fixture();
+      pte(dataPte, dataPhysical, flags);
+      enter(mode, status);
+
+      const walk = hart.debugWalkTranslation(data, access);
+      expect(walk?.outcome).toEqual({ kind: "fault", reason, cause });
+      expect(walk?.steps).toHaveLength(2);
+      expect(bus.stores).toEqual([]);
+    },
+  );
+
+  it("shows what permits an S-mode load from an executable-only user page", () => {
+    const { hart, pte, enter } = fixture();
+    pte(dataPte, dataPhysical, valid | execute | user);
+    enter("S", sum | mxr);
+
+    expect(hart.debugWalkTranslation(data, "load")).toMatchObject({
+      sum: true,
+      mxr: true,
+      outcome: { kind: "translated", address: dataPhysical },
+    });
+  });
+
+  it.each([
+    ["misaligned-megapage", dataPhysical, 13],
+    ["pte-address-width", aboveBus + dataTable, 5],
+    ["physical-address-width", aboveBus, 5],
+  ] as const)("reports %s while preserving full physical addresses", (reason, target, cause) => {
+    const { hart, pte, enter } = fixture();
+    pte(rootPte(data), target, reason === "pte-address-width" ? valid : valid | read);
+    enter("S");
+
+    const walk = hart.debugWalkTranslation(data, "load")!;
+    expect(walk.outcome).toEqual({ kind: "fault", reason, cause });
+    if (reason === "pte-address-width") {
+      expect(walk.steps[1]).toEqual({ level: 0, pteAddress: aboveBus + dataPte });
+    } else {
+      expect(walk.steps).toHaveLength(1);
+    }
+  });
+
+  it.each([
+    ["S", 1 << 11, 0, 1],
+    ["U", 0, user, 0],
+  ] as const)(
+    "uses MPP=%s for MPRV data walks while M-mode fetch stays physical",
+    (_mode, mpp, pageFlags, pagedPrivilege) => {
+      const { hart, bus, csr, pte, machine } = fixture();
+      pte(dataPte, dataPhysical, valid | read | write | pageFlags);
+      csr(0x300, mprv | mpp);
+      bus.loads.length = 0;
+
+      expect(hart.debugWalkTranslation(data, "fetch")).toMatchObject({
+        mode: "Sv32",
+        mprv: true,
+        privilege: 3,
+        pagedPrivilege: undefined,
+        steps: [],
+        outcome: { kind: "physical", reason: "machine", address: data },
+      });
+      expect(bus.loads).toEqual([]);
+      for (const [access, instruction] of [
+        ["load", lw],
+        ["store", sw],
+      ] as const) {
+        expect(hart.debugWalkTranslation(data, access)).toMatchObject({
+          privilege: 3,
+          pagedPrivilege,
+          outcome: { kind: "translated", address: dataPhysical },
+        });
+        machine(instruction, data);
+        expect(hart.pc).toBe(machinePc + 4);
+      }
+      csr(0x300, mprv | (3 << 11));
+      expect(hart.debugWalkTranslation(data, "store")?.outcome).toEqual({
+        kind: "physical",
+        reason: "machine",
+        address: data,
+      });
+      csr(0x300, 1 << 11);
+      expect(hart.debugWalkTranslation(data, "load")?.outcome).toEqual({
+        kind: "physical",
+        reason: "machine",
+        address: data,
+      });
+    },
+  );
+
+  it("uses a physical address in Bare mode without reading the bus", () => {
+    const { hart, bus, csr, enter } = fixture();
+    csr(0x180, 0);
+    enter("S");
+    bus.loads.length = 0;
+
+    expect(hart.debugWalkTranslation(data, "load")).toMatchObject({
+      mode: "Bare",
+      rootPpn: 0,
+      privilege: 1,
+      steps: [],
+      outcome: { kind: "physical", reason: "bare", address: data },
+    });
+    expect(hart.debugWalkTranslation(-1, "load")).toBeUndefined();
     expect(bus.loads).toEqual([]);
   });
 });

@@ -5,6 +5,7 @@ import type {
   MachineState,
   MachineStatus,
   MachineToUiMessage,
+  MemoryAccess,
 } from "@benchtop-riscv/core";
 import { disassemble } from "@benchtop-riscv/riscv";
 import { nextConnection, type Connection } from "./connection.js";
@@ -16,6 +17,7 @@ import { csrExplanations, decodeCsr, describeCpu } from "./observation/cpu-state
 import type { ProfileSymbols } from "./observation/kernel-profile.js";
 import type { SbiLogSnapshot } from "./observation/sbi-log.js";
 import type { SyscallLogSnapshot } from "./observation/syscall-log.js";
+import { formatTranslationWalk, parseWalkAddress } from "./observation/translation-walk.js";
 import { uartReceiveMask } from "./observation/uart-receive.js";
 
 export type Command = "run" | "pause" | "step" | "reset";
@@ -152,6 +154,11 @@ export class Workbench {
   private profileDownload: AbortController | undefined;
   private profileSymbols: ProfileSymbols | undefined;
   private profileError = "";
+  private walkAddress = "";
+  private walkAccess: MemoryAccess = "fetch";
+  private walkRequestId: number | undefined;
+  private walkResult: ReturnType<typeof formatTranslationWalk> | undefined;
+  private walkError = "";
   readonly guestConsole = new GuestConsole((bytes) => {
     if (this.view.consoleInputEnabled) this.client.send({ type: "consoleInput", bytes });
   });
@@ -193,6 +200,7 @@ export class Workbench {
       this.active = false;
       this.maskRequest = undefined;
       this.profileRequest = undefined;
+      this.clearTranslationWalk();
       if (this.bootRequest) {
         this.bootRequest.abort();
         this.bootRequest = undefined;
@@ -256,6 +264,44 @@ export class Workbench {
   getSbiLog = (): SbiLogSnapshot => this.client.getSbiLog();
 
   getSyscallLog = (): SyscallLogSnapshot => this.client.getSyscallLog();
+
+  setWalkAddress(address: string): void {
+    this.walkAddress = address;
+    this.clearTranslationWalk();
+    this.publish();
+  }
+
+  setWalkAccess(access: MemoryAccess): void {
+    this.walkAccess = access;
+    this.clearTranslationWalk();
+    this.publish();
+  }
+
+  walkTranslation(): void {
+    if (!this.view.translation.available) return;
+    const address = parseWalkAddress(this.walkAddress);
+    this.clearTranslationWalk();
+    if (address === null) {
+      this.walkError = "Enter a 32-bit address in decimal or hexadecimal (0x…).";
+      this.publish();
+      return;
+    }
+    const requestId = this.client.allocateRequestId();
+    this.walkRequestId = requestId;
+    this.publish();
+    this.client.send({
+      type: "walkTranslation",
+      requestId,
+      access: this.walkAccess,
+      ...(address === undefined ? {} : { address }),
+    });
+  }
+
+  private clearTranslationWalk(): void {
+    this.walkRequestId = undefined;
+    this.walkResult = undefined;
+    this.walkError = "";
+  }
 
   showDevices(open: boolean): void {
     this.devicesOpen = open;
@@ -361,7 +407,18 @@ export class Workbench {
           this.pending = { kind: "rejectedLoad", requestId: event.requestId };
         }
         break;
+      case "translationWalk":
+        if (
+          event.requestId !== this.walkRequestId ||
+          event.generation !== this.state?.observation.generation
+        )
+          return;
+        this.walkRequestId = undefined;
+        if (event.walk) this.walkResult = formatTranslationWalk(event.walk);
+        else this.walkError = "Address translation is unavailable.";
+        break;
       case "connectionError":
+        this.clearTranslationWalk();
         if (this.linuxProgress()) this.bootError = "The machine Worker disconnected";
         this.bootRequest?.abort();
         this.profileRequest = undefined;
@@ -379,6 +436,11 @@ export class Workbench {
   }
 
   private receiveState(state: StateMessage): void {
+    if (state.observation.generation !== this.state?.observation.generation) {
+      // A walk queued after the machine change can still be awaiting its reply.
+      this.walkResult = undefined;
+      this.walkError = "";
+    }
     if (this.maskRequest?.id === state.requestId && state.observationArming) {
       this.maskRequest = undefined;
     }
@@ -443,6 +505,16 @@ export class Workbench {
     return {
       connection: connectionText(this.connection),
       profile: this.profileView(),
+      translation: {
+        available: this.connection.state === "ready" && state?.cpu !== undefined,
+        addressPlaceholder:
+          state?.cpu && state.status !== "running" ? formatHex(state.pc) : "Current PC",
+        address: this.walkAddress,
+        access: this.walkAccess,
+        pending: this.walkRequestId !== undefined,
+        result: this.walkResult,
+        error: this.walkError,
+      },
       fileName: this.program?.kind === "elf" ? this.program.name : "No ELF loaded",
       linuxLoaded: this.program?.kind === "linux",
       linuxProgress: this.linuxProgress(),

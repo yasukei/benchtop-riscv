@@ -54,3 +54,10 @@ export type {
   MachineToUiMessage,
   UiToMachineMessage,
 } from "./protocol.js";
+export type {
+  MemoryAccess,
+  Sv32FaultReason,
+  Sv32Walk,
+  Sv32WalkOutcome,
+  Sv32WalkStep,
+} from "./translation.js";
