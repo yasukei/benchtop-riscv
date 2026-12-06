@@ -8,5 +8,7 @@ export const retentionGroup: Record<ObservationKind, number> = {
   [ObservationKind.WfiWait]: 2,
   [ObservationKind.WfiWake]: 2,
   [ObservationKind.PcSample]: 3,
+  [ObservationKind.MmioAccess]: 4,
+  [ObservationKind.InterruptLine]: 5,
 };
-export const retentionGroupCount = 4;
+export const retentionGroupCount = 6;

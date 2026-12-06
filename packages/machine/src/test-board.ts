@@ -1,5 +1,6 @@
-import type { HartObserver, StopReason } from "@benchtop-riscv/core";
-import { Clint, Htif, PhysicalBus, Ram } from "@benchtop-riscv/devices";
+import type { MachineObserver, StopReason } from "@benchtop-riscv/core";
+import { Clint, DeviceObservation, Htif, PhysicalBus, Ram } from "@benchtop-riscv/devices";
+import type { ClintSnapshot } from "@benchtop-riscv/devices";
 import { findSymbol } from "@benchtop-riscv/elf";
 import type { ElfFile } from "@benchtop-riscv/elf";
 import { Hart } from "@benchtop-riscv/riscv";
@@ -24,9 +25,15 @@ export class LoadError extends Error {
   }
 }
 
+export interface TestDeviceSnapshot {
+  readonly attemptCount: bigint;
+  readonly clint: ClintSnapshot;
+}
+
 export interface TestBoard {
   readonly hart: Hart;
   load(elf: ElfFile): void;
+  inspectDevices(): TestDeviceSnapshot;
   /** Inspect an aligned RAM word; undefined if the address is unreadable. */
   readWord(address: number): number | undefined;
   /** Counts instruction attempts, including traps that do not retire an instruction. */
@@ -39,14 +46,17 @@ class TestBoardImpl implements TestBoard {
   private readonly clint: Clint;
   private htif: Htif | undefined;
 
-  constructor(ramSize: number, observer: HartObserver | undefined) {
+  constructor(ramSize: number, observer: MachineObserver | undefined) {
     this.ram = new Ram(ramBase, ramSize);
     const bus = new PhysicalBus();
     bus.map(ramBase, this.ram);
     this.hart = new Hart(bus, this.ram);
     this.hart.connectObserver(observer);
     const interrupt = this.hart.connectInterruptSource(() => this.clint.updateTimerInterrupt());
-    this.clint = new Clint(clintBase, attemptsPerTick, interrupt);
+    const observation = observer
+      ? new DeviceObservation(observer, () => interrupt.getAttemptCount())
+      : undefined;
+    this.clint = new Clint(clintBase, attemptsPerTick, interrupt, observation);
     bus.map(clintBase, this.clint);
     this.hart.connectTimeSource(this.clint);
   }
@@ -102,6 +112,11 @@ class TestBoardImpl implements TestBoard {
     this.htif = htif;
   }
 
+  inspectDevices(): TestDeviceSnapshot {
+    const attemptCount = this.hart.getAttemptCount();
+    return { attemptCount, clint: this.clint.inspect(attemptCount) };
+  }
+
   readWord(address: number): number | undefined {
     if (
       !Number.isInteger(address) ||
@@ -134,7 +149,7 @@ class TestBoardImpl implements TestBoard {
 /** Bare-metal board with RAM, a CLINT and optional ELF-symbol HTIF. */
 export function createTestBoard(options?: {
   ramSize?: number;
-  observer?: HartObserver;
+  observer?: MachineObserver;
 }): TestBoard {
   return new TestBoardImpl(options?.ramSize ?? defaultRamSize, options?.observer);
 }

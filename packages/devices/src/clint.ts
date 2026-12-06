@@ -1,5 +1,7 @@
-import { BusError, MachineInterrupt } from "@benchtop-riscv/core";
+import { BusError, MachineInterrupt, ObservedDevice } from "@benchtop-riscv/core";
 import type { AccessSize, Device, InterruptSource, TimeSource } from "@benchtop-riscv/core";
+
+import type { DeviceObservation } from "./device-observation.js";
 
 const msipOffset = 0x0000;
 const mtimecmpLow = 0x4000;
@@ -8,6 +10,22 @@ const mtimeLow = 0xbff8;
 const mtimeHigh = 0xbffc;
 const timeModulus = 1n << 64n;
 const wordMask = 0xffff_ffffn;
+
+export const clintRegisterNames: Readonly<Partial<Record<number, string>>> = {
+  [msipOffset]: "msip",
+  [mtimecmpLow]: "mtimecmp",
+  [mtimecmpHigh]: "mtimecmp high",
+  [mtimeLow]: "mtime",
+  [mtimeHigh]: "mtime high",
+};
+
+export interface ClintSnapshot {
+  readonly mtime: bigint;
+  readonly mtimecmp: bigint;
+  readonly msip: number;
+  readonly msipAsserted: boolean;
+  readonly mtip: boolean;
+}
 
 function replaceWord(original: bigint, value: number, shift: bigint): bigint {
   return (original & ~(wordMask << shift)) | (BigInt(value >>> 0) << shift);
@@ -20,11 +38,13 @@ export class Clint implements Device, TimeSource {
   private anchorTime = 0n;
   private mtimecmp = timeModulus - 1n;
   private msip = 0;
+  private mtip = false;
 
   constructor(
     readonly base: number,
     private readonly attemptsPerTick: bigint,
     private readonly interrupt: InterruptSource,
+    private readonly observation?: DeviceObservation,
   ) {
     if (attemptsPerTick <= 0n) throw new RangeError("CLINT attempts per tick must be positive");
     this.reset();
@@ -34,13 +54,30 @@ export class Clint implements Device, TimeSource {
     this.anchorAttempt = this.interrupt.getAttemptCount();
     this.anchorTime = 0n;
     this.mtimecmp = timeModulus - 1n;
-    this.msip = 0;
-    this.interrupt.setPending(MachineInterrupt.MSIP, false);
+    this.setSoftwareInterrupt(0);
     this.updateTimerInterrupt();
   }
 
   readTime(): bigint {
     return this.timeAt(this.interrupt.getAttemptCount());
+  }
+
+  inspect(attempt = this.interrupt.getAttemptCount()): ClintSnapshot {
+    return {
+      mtime: this.timeAt(attempt),
+      mtimecmp: this.mtimecmp,
+      msip: this.msip,
+      msipAsserted: this.msip !== 0,
+      mtip: this.mtip,
+    };
+  }
+
+  private setSoftwareInterrupt(msip: number): void {
+    const changed = this.msip !== msip;
+    this.msip = msip;
+    const asserted = msip !== 0;
+    this.interrupt.setPending(MachineInterrupt.MSIP, asserted);
+    if (changed) this.observation?.line(ObservedDevice.Clint, MachineInterrupt.MSIP, asserted);
   }
 
   private timeAt(attempt: bigint): bigint {
@@ -56,6 +93,10 @@ export class Clint implements Device, TimeSource {
     const time = this.timeAt(now);
     const pending = time >= this.mtimecmp;
     this.interrupt.setPending(MachineInterrupt.MTIP, pending);
+    if (this.mtip !== pending) {
+      this.mtip = pending;
+      this.observation?.line(ObservedDevice.Clint, MachineInterrupt.MTIP, pending);
+    }
 
     if (this.mtimecmp === 0n) {
       this.interrupt.setDeadline(undefined);
@@ -68,6 +109,12 @@ export class Clint implements Device, TimeSource {
   }
 
   load(offset: number, size: AccessSize): number {
+    const value = this.readRegister(offset, size);
+    this.observation?.access(ObservedDevice.Clint, offset, size, value, false);
+    return value;
+  }
+
+  private readRegister(offset: number, size: AccessSize): number {
     if (size === 4) {
       switch (offset) {
         case msipOffset:
@@ -89,16 +136,18 @@ export class Clint implements Device, TimeSource {
     if (size === 4) {
       switch (offset) {
         case msipOffset:
-          this.msip = value & 1;
-          this.interrupt.setPending(MachineInterrupt.MSIP, this.msip !== 0);
+          this.observation?.access(ObservedDevice.Clint, offset, size, value, true);
+          this.setSoftwareInterrupt(value & 1);
           return;
         case mtimecmpLow:
         case mtimecmpHigh:
+          this.observation?.access(ObservedDevice.Clint, offset, size, value, true);
           this.mtimecmp = replaceWord(this.mtimecmp, value, offset === mtimecmpHigh ? 32n : 0n);
           this.updateTimerInterrupt();
           return;
         case mtimeLow:
         case mtimeHigh: {
+          this.observation?.access(ObservedDevice.Clint, offset, size, value, true);
           const now = this.interrupt.getAttemptCount();
           this.anchorTime = replaceWord(this.timeAt(now), value, offset === mtimeHigh ? 32n : 0n);
           this.anchorAttempt = now;

@@ -1,3 +1,6 @@
+import type { AccessSize } from "./bus.js";
+import type { InterruptLine } from "./interrupts.js";
+
 /** The architectural U, S and M privilege encodings. */
 export type Privilege = 0 | 1 | 3;
 export type TrapReturnInstruction = "mret" | "sret";
@@ -79,6 +82,36 @@ export interface HartObserver {
   onWaitingSamples?(epoch: bigint, offset: number, count: number): void;
 }
 
+/** Numeric device IDs used in the board's MMIO records. */
+export const ObservedDevice = { Clint: 0, Plic: 1, Uart: 2 } as const;
+export type ObservedDevice = (typeof ObservedDevice)[keyof typeof ObservedDevice];
+
+/** Device lines routed to the hart, or a device's input line to the PLIC. */
+export const plicSourceLine = 0;
+export type ObservedInterruptLine = InterruptLine | typeof plicSourceLine;
+
+export interface DeviceObserver {
+  onMmioAccess?(
+    attempt: bigint,
+    device: ObservedDevice,
+    offset: number,
+    size: AccessSize,
+    value: number,
+    write: boolean,
+  ): void;
+
+  /** Only the device-to-PLIC route supplies a nonzero source ID. */
+  onInterruptLine?(
+    attempt: bigint,
+    device: ObservedDevice,
+    line: ObservedInterruptLine,
+    asserted: boolean,
+    source: number,
+  ): void;
+}
+
+export type MachineObserver = HartObserver & DeviceObserver;
+
 /** Kind indices are also the bit positions in an armed mask. */
 export const ObservationKind = {
   TrapEntry: 0,
@@ -87,13 +120,16 @@ export const ObservationKind = {
   WfiWait: 3,
   WfiWake: 4,
   PcSample: 5,
+  MmioAccess: 6,
+  InterruptLine: 7,
 } as const;
 export type ObservationKind = (typeof ObservationKind)[keyof typeof ObservationKind];
 
 export const observationKinds: readonly ObservationKind[] = Object.values(ObservationKind);
 export const allObservationMask = (1 << observationKinds.length) - 1;
 export const pcSampleMask = 1 << ObservationKind.PcSample;
-export const defaultObservationMask = allObservationMask & ~pcSampleMask;
+export const mmioAccessMask = 1 << ObservationKind.MmioAccess;
+export const defaultObservationMask = allObservationMask & ~(pcSampleMask | mmioAccessMask);
 
 export type ObservationDropCounts = Readonly<Partial<Record<ObservationKind, bigint>>>;
 
@@ -160,6 +196,21 @@ export type ObservationEvent = EventHeader &
         readonly pc: number;
       }
     | ({ readonly kind: typeof ObservationKind.PcSample } & PcSample)
+    | {
+        readonly kind: typeof ObservationKind.MmioAccess;
+        readonly device: ObservedDevice;
+        readonly offset: number;
+        readonly size: AccessSize;
+        readonly value: number;
+        readonly write: boolean;
+      }
+    | {
+        readonly kind: typeof ObservationKind.InterruptLine;
+        readonly device: ObservedDevice;
+        readonly line: ObservedInterruptLine;
+        readonly asserted: boolean;
+        readonly source: number;
+      }
   );
 
 export interface ObservationGap {

@@ -1,6 +1,8 @@
 import {
   defaultObservationMask,
   MachineInterrupt,
+  mmioAccessMask,
+  ObservedDevice,
   ObservationKind,
   pcSampleInterval,
   pcSampleMask,
@@ -1372,6 +1374,53 @@ describe("Worker observation", () => {
     host.handle({ type: "step", requestId: 8, count: 1 });
     expect(state().observation.entries).toMatchObject([
       { kind: ObservationKind.TrapEntry, sequence: 0n },
+    ]);
+  });
+
+  it("batches device transitions by default and keeps opt-in MMIO armed across reset", () => {
+    const { host, load, state } = setup();
+    load(
+      makeElf({
+        words: [
+          0x0200_00b7, // lui x1, 0x02000
+          0x0010_0113, // li x2, 1
+          0x0020_a023, // sw x2, 0(x1): assert MSIP
+          loop,
+        ],
+      }),
+    );
+    const step = () => host.handle({ type: "step", requestId: 10, count: 3 });
+    step();
+    const line = {
+      kind: ObservationKind.InterruptLine,
+      device: ObservedDevice.Clint,
+      line: MachineInterrupt.MSIP,
+      asserted: true,
+      source: 0,
+      attempt: 2n,
+    };
+    expect(state().observation.entries).toEqual([{ ...line, sequence: 0n }]);
+
+    host.handle({
+      type: "setObservationMask",
+      requestId: 11,
+      mask: defaultObservationMask | mmioAccessMask,
+    });
+    host.handle({ type: "reset", requestId: 12 });
+    expect(state().observation).toMatchObject({ generation: 2, entries: [], nextSequence: 0n });
+    step();
+    expect(state().observation.entries).toEqual([
+      {
+        kind: ObservationKind.MmioAccess,
+        device: ObservedDevice.Clint,
+        offset: 0,
+        value: 1,
+        size: 4,
+        write: true,
+        sequence: 0n,
+        attempt: 2n,
+      },
+      { ...line, sequence: 1n },
     ]);
   });
 

@@ -1,5 +1,6 @@
-import type { HartObserver, StopReason } from "@benchtop-riscv/core";
-import { Clint, PhysicalBus, Plic, Ram, Uart } from "@benchtop-riscv/devices";
+import type { MachineObserver, StopReason } from "@benchtop-riscv/core";
+import { Clint, DeviceObservation, PhysicalBus, Plic, Ram, Uart } from "@benchtop-riscv/devices";
+import type { ClintSnapshot, PlicSnapshot, UartSnapshot } from "@benchtop-riscv/devices";
 import { parseElf } from "@benchtop-riscv/elf";
 import { Hart } from "@benchtop-riscv/riscv";
 import { createVirtDtb } from "./virt-dtb.js";
@@ -16,7 +17,7 @@ const uartInterruptSource = 10;
 export interface VirtBoardOptions {
   readonly ramSize?: number;
   readonly dtbGrowthMargin?: number;
-  readonly observer?: HartObserver;
+  readonly observer?: MachineObserver;
   /** Runs during UART MMIO. May queue input, but may not load, reset or run the board. */
   readonly onTransmit?: (byte: number) => void;
 }
@@ -33,6 +34,13 @@ export interface VirtBootImages {
   readonly bootargs: string;
 }
 
+export interface VirtDeviceSnapshot {
+  readonly attemptCount: bigint;
+  readonly clint: ClintSnapshot;
+  readonly plic: PlicSnapshot;
+  readonly uart: UartSnapshot;
+}
+
 export interface VirtBoard {
   readonly hart: Hart;
   readonly virtualAttemptsPerSecond: bigint;
@@ -43,6 +51,7 @@ export interface VirtBoard {
   load(images: VirtBootImages): void;
   /** Restore the last successfully loaded images, boot registers and device state. */
   reset(): void;
+  inspectDevices(): VirtDeviceSnapshot;
   /** Inspect an aligned RAM word; undefined if the address is unreadable. */
   readWord(address: number): number | undefined;
   /** Queue UART receive bytes and return the number accepted. */
@@ -175,23 +184,33 @@ class VirtBoardImpl implements VirtBoard {
     bus.map(this.ram.base, this.ram);
     this.hart = new Hart(bus, this.ram);
     this.hart.connectObserver(options.observer);
+    const observation = options.observer
+      ? new DeviceObservation(options.observer, () => this.attemptCount)
+      : undefined;
     this.clint = new Clint(
       0x0200_0000,
       attemptsPerTick,
       this.hart.connectInterruptSource(() => this.clint.updateTimerInterrupt()),
+      observation,
     );
     this.plic = new Plic(
       0x0c00_0000,
       this.hart.connectInterruptSource(() => {}),
+      observation,
     );
-    this.uart = new Uart(0x1000_0000, this.plic.source(uartInterruptSource), (byte) => {
-      this.transmitting = true;
-      try {
-        options.onTransmit?.(byte);
-      } finally {
-        this.transmitting = false;
-      }
-    });
+    this.uart = new Uart(
+      0x1000_0000,
+      this.plic.source(uartInterruptSource),
+      (byte) => {
+        this.transmitting = true;
+        try {
+          options.onTransmit?.(byte);
+        } finally {
+          this.transmitting = false;
+        }
+      },
+      observation && { sink: observation, source: uartInterruptSource },
+    );
     bus.map(this.clint.base, this.clint);
     bus.map(this.plic.base, this.plic);
     bus.map(this.uart.base, this.uart);
@@ -235,6 +254,16 @@ class VirtBoardImpl implements VirtBoard {
       this.hart.x[11] = image.dtbAddress;
       this.hart.x[12] = image.infoAddress;
     }
+  }
+
+  inspectDevices(): VirtDeviceSnapshot {
+    const attemptCount = this.attemptCount;
+    return {
+      attemptCount,
+      clint: this.clint.inspect(attemptCount),
+      plic: this.plic.inspect(),
+      uart: this.uart.inspect(),
+    };
   }
 
   readWord(address: number): number | undefined {

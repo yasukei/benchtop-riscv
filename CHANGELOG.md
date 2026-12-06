@@ -10,6 +10,7 @@ Until 1.0.0, any release may break compatibility.
 
 ### Added
 
+- Read-only snapshots of the CLINT, PLIC and UART, with interrupt-line records and opt-in MMIO records in Worker observation batches.
 - Inspector kernel profile with sampled OpenSBI and Linux functions, user and idle shares, and controls to record from boot.
 - The bundled Linux guest includes function symbol tables for the kernel and OpenSBI.
 - Inspector system call log with Linux RV32 call names, captured paths and bytes from writes and vectored writes, results and errno names, virtual time, and trap drop counts.
