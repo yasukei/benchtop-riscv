@@ -54,6 +54,10 @@ The hart resets before the CLINT reanchors its clock and the UART and PLIC clear
 their interrupt state. The test board's ELF reload also resets the hart before
 the CLINT. The virt CLINT advances one tick per 10 instruction attempts. A
 nominal 100,000,000 attempts per guest second gives the DTB a 10 MHz timebase.
+The browser Worker paces that attempt clock against host time and sleeps while
+the hart waits for a device deadline. The pinned Linux guest uses tickless idle.
+See [Worker scheduling](architecture.md#data-flow) for the host pacing policy.
+
 Host input goes through `pushInput`. The `onTransmit` callback runs during the
 guest's UART write. It can queue more input. Calls to `load`, `reset`, or `run`
 must wait until the guest returns to its caller.
@@ -204,6 +208,10 @@ A misaligned load or store spanning two pages is split into byte accesses.
 A fault reports the virtual address of the failing byte. Earlier bytes of a
 store may already have been written.
 
+The inspector can report the page-table entries and the resulting translation or
+fault without setting A or D bits or raising a guest trap. See the
+[machine observation ADR](adr/0010-machine-observation.md) for the inspection model.
+
 ### Word atomics
 
 RV32A implements `lr.w`, `sc.w`, `amoswap.w`, `amoadd.w`, `amoxor.w`, `amoand.w`,
@@ -259,7 +267,9 @@ software control. The privileged ISA permits U-mode `wfi` to trap.
 An interrupt that is both locally enabled and pending lets `wfi` retire without
 waiting. While waiting, the hart wakes on that same condition regardless of
 global enables or delegation. The normal interrupt rules then determine whether
-the hart takes a trap or executes the instruction after `wfi`.
+the hart takes a trap or executes the instruction after `wfi`. Each waiting
+attempt advances the device clock and `mcycle`. The hart fetches and retires
+no instructions during those attempts.
 
 ## Interrupts
 

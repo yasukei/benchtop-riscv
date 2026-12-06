@@ -8,6 +8,12 @@ Until 1.0.0, any release may break compatibility.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-06
+
+Milestone 4 adds browser inspectors for CPU state, traps and interrupts, SBI and
+Linux system calls, devices, kernel profiling, and Sv32 address translation. The
+Worker paces Linux guest time and sleeps between deadlines while the guest idles.
+
 ### Added
 
 - Inspector Sv32 address translation view with virtual address bits, page-table entries and flags, and the resulting physical address or fault.
@@ -96,7 +102,8 @@ riscv-tests pass. The web app is published at <https://yasukei.github.io/benchto
 - Physical address bus and little-endian RAM with a direct-access window for the hart.
 - Web app shell that starts the machine Worker and shows its connection status.
 
-[Unreleased]: https://github.com/yasukei/benchtop-riscv/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/yasukei/benchtop-riscv/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/yasukei/benchtop-riscv/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/yasukei/benchtop-riscv/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/yasukei/benchtop-riscv/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/yasukei/benchtop-riscv/releases/tag/v0.1.0

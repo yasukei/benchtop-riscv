@@ -6,15 +6,20 @@ for the milestones and the package layout, and [the ADRs](docs/adr/README.md) fo
 decisions.
 
 Open <https://yasukei.github.io/benchtop-riscv/> and select **Boot Linux**. At the
-BusyBox prompt, try `uname -m`. To run a bare-metal RV32IMA program instead, choose it
-under **ELF file**, then use **Run** or **Step** and watch the registers. See the
-[changelog](CHANGELOG.md) for what each release contains.
+BusyBox prompt, try `ls`, then open the inspector views to follow the CPU state,
+trap and interrupt timeline, SBI and Linux system calls, and board devices. The
+inspector can also profile Linux and OpenSBI and walk an Sv32 address translation.
+To run a bare-metal RV32IMA program, choose it under **ELF file**, then use **Run**
+or **Step** and watch the registers. See the [changelog](CHANGELOG.md) for what
+each release contains.
 
 ## RV32 Linux guest
 
 The [Linux guest fixture README](tests/fixtures/linux-rv32/README.md) links to the
 corresponding source for the pinned OpenSBI, Linux and BusyBox images and explains how to
-rebuild them. The guest components carry their own licenses.
+rebuild them. The guest components carry their own licenses. The bundled Linux
+kernel uses tickless idle. In the browser, the Worker paces guest time against the
+host clock and sleeps between device deadlines while the guest idles.
 
 Boot the pinned images on the virt board in Node.
 

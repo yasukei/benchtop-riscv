@@ -1,6 +1,6 @@
 {
   "name": "@benchtop-riscv/devices",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "Memory-mapped devices: RAM, HTIF, CLINT, PLIC, UART.",
   "type": "module",
