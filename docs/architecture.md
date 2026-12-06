@@ -2,7 +2,8 @@
 
 benchtop-riscv is a browser-based RISC-V emulator. The web app runs bare-metal RV32IMA
 ELFs and exposes the hart state. It also boots the bundled Linux guest through OpenSBI
-and connects the guest console to a browser terminal.
+and connects the guest console to a browser terminal. The inspector shows the
+running guest's CPU state, events, device state, sampled functions and address translation.
 
 The milestone table records the project goals. The sections that follow describe
 the implementation. See [ISA support](isa-support.md) for instruction and device details
@@ -16,6 +17,7 @@ and the [changelog](../CHANGELOG.md) for changes by release.
 | M1        | RV32I, minimal M-mode traps and CSRs, ELF loader, HTIF, test board, CLI runner, minimal web UI | all `rv32ui-p-*` riscv-tests pass                                                      |
 | M2        | RV32IMA, Zicsr, Zicntr, M/S/U privilege modes, trap delegation, interrupts, CLINT              | `rv32um-p-*`, `rv32ua-p-*`, `rv32mi-p-*`, `rv32si-p-*` except `rv32si-p-dirty` pass    |
 | M3        | Sv32 MMU, PLIC, UART, device tree, virt board, terminal UI                                     | `rv32si-p-dirty` and `rv32ui-v-*` pass. OpenSBI boots Linux to a shell in the browser. |
+| M4        | Machine observation, seven inspector views, real-time guest pacing and tickless idle           | A browser test boots Linux, runs `ls` and exercises every inspector view.              |
 
 Each milestone is tracked by a parent issue with sub-issues.
 
@@ -71,7 +73,11 @@ direction is enforced by dependency-cruiser (`.dependency-cruiser.js`); see
 - The test board runs at full speed.
 
 [ADR 0010](adr/0010-machine-observation.md) defines the M4 observation model for
-hart and device events, guest data capture and Worker batches.
+hart and device events, guest data capture and Worker batches. The Worker sends
+bounded observation batches with state snapshots. The web package decodes SBI
+and Linux ABI calls, and the profile resolves sampled PCs using the bundled
+[Linux and OpenSBI symbol tables](adr/0012-linux-guest-symbol-tables.md). The
+inspector can walk the guest's Sv32 page tables through read-only hart inspection.
 
 ## Hart and bus
 
@@ -99,7 +105,8 @@ hart and device events, guest data capture and Worker batches.
 - The **virt board** uses QEMU's `virt` addresses for CLINT (`0x0200_0000`), PLIC
   (`0x0c00_0000`), UART (`0x1000_0000`) and RAM (`0x8000_0000`). It loads
   OpenSBI, Linux and an optional initramfs, and generates the device tree from the
-  board configuration. The UART connects the guest console to the host.
+  board configuration. The UART connects the guest console to the host. The
+  pinned Linux kernel uses tickless idle to avoid periodic tick wakeups while idle.
 
 ## Testing
 
