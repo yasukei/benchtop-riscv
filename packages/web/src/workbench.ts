@@ -437,7 +437,9 @@ export class Workbench {
 
   private receiveState(state: StateMessage): void {
     if (state.observation.generation !== this.state?.observation.generation) {
-      this.clearTranslationWalk();
+      // A walk queued after the machine change can still be awaiting its reply.
+      this.walkResult = undefined;
+      this.walkError = "";
     }
     if (this.maskRequest?.id === state.requestId && state.observationArming) {
       this.maskRequest = undefined;

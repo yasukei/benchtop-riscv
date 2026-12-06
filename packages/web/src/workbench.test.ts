@@ -79,11 +79,11 @@ function setup() {
     if (!message || !("requestId" in message)) throw new Error("Expected a Worker request");
     return message.requestId;
   };
-  const snapshot = (overrides: Partial<MachineState> = {}, id?: number) =>
+  const snapshot = (overrides: Partial<MachineState> = {}, id?: number, generation = 0) =>
     emit({
       type: "state",
       ...state(overrides),
-      observation: { generation: 0, entries: [], dropped: {}, nextSequence: 0n },
+      observation: { generation, entries: [], dropped: {}, nextSequence: 0n },
       ...(id === undefined ? {} : { requestId: id }),
     });
   const reply = (overrides?: Partial<MachineState>) => snapshot(overrides, requestId());
@@ -590,17 +590,51 @@ describe("translation walk requests", () => {
     expect(workbench.getSnapshot().translation.addressPlaceholder).toBe("Current PC");
     workbench.walkTranslation();
     const beforeReset = requestId();
-    emit({
-      type: "state",
-      ...state({ cpu }),
-      observation: { generation: 1, nextSequence: 0n, entries: [], dropped: {} },
-    });
     emit({ type: "translationWalk", requestId: beforeReset, generation: 0, walk: result });
+    expect(workbench.getSnapshot().translation.result?.address).toBe("0x80000004");
+    snapshot({ cpu }, undefined, 1);
     expect(workbench.getSnapshot().translation).toMatchObject({
       pending: false,
       result: undefined,
     });
   });
+
+  it.each(["reset", "load"] as const)(
+    "accepts a walk queued after %s before its state reply",
+    async (command) => {
+      const { workbench, emit, snapshot, send, requestId, file } = setup();
+      await workbench.loadFile(file);
+      snapshot({ cpu }, requestId(), 1);
+
+      if (command === "reset") workbench.command("reset");
+      else await workbench.loadFile(file);
+      const changeRequestId = requestId();
+      expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ type: command }));
+
+      workbench.walkTranslation();
+      const walkRequestId = requestId();
+      expect(send).toHaveBeenLastCalledWith({
+        type: "walkTranslation",
+        requestId: walkRequestId,
+        access: "fetch",
+      });
+
+      const newPc = 0x8000_0100;
+      const walk = createTestBoard().hart.debugWalkTranslation(newPc, "fetch");
+      snapshot({ cpu, pc: newPc }, changeRequestId, 2);
+      emit({ type: "translationWalk", requestId: walkRequestId, generation: 1, walk });
+      expect(workbench.getSnapshot().translation).toMatchObject({
+        pending: true,
+        result: undefined,
+      });
+
+      emit({ type: "translationWalk", requestId: walkRequestId, generation: 2, walk });
+      expect(workbench.getSnapshot().translation).toMatchObject({
+        pending: false,
+        result: { address: "0x80000100" },
+      });
+    },
+  );
 
   it("keeps inspection outside execution controls and clears it on Worker error", () => {
     const { workbench, emit, snapshot, send, requestId } = setup();
