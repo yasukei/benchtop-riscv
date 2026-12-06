@@ -11,7 +11,6 @@ Until 1.0.0, any release may break compatibility.
 ### Added
 
 - Inspector Sv32 address translation view with virtual address bits, page-table entries and flags, and the resulting physical address or fault.
-
 - Inspector devices and interrupts view with the board’s address map, live line levels, CLINT timer, recent MMIO accesses, and the latest confirmed UART receive interrupt chain.
 - Read-only snapshots of the CLINT, PLIC and UART, with interrupt-line records and opt-in MMIO records in Worker observation batches.
 - Inspector kernel profile with sampled OpenSBI and Linux functions, user and idle shares, and controls to record from boot.
