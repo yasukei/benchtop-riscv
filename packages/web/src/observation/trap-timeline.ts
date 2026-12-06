@@ -1,4 +1,4 @@
-import { allObservationMask, ObservationKind, observationKinds } from "@benchtop-riscv/core";
+import { ObservationKind } from "@benchtop-riscv/core";
 import type { ObservationEvent, Privilege } from "@benchtop-riscv/core";
 import { formatAttemptSeconds, formatHex } from "../format.js";
 import { privilegeModes } from "./cpu-state.js";
@@ -31,13 +31,18 @@ export interface TimelineFilter {
   readonly privilege?: Privilege;
 }
 
-const dropLabels: Record<ObservationKind, string> = {
+type TimelineEvent = Exclude<ObservationEvent, { kind: typeof ObservationKind.PcSample }>;
+
+const dropLabels: Record<TimelineEvent["kind"], string> = {
   [ObservationKind.TrapEntry]: "Trap entries",
   [ObservationKind.TrapReturn]: "Trap returns",
   [ObservationKind.SatpWrite]: "satp writes",
   [ObservationKind.WfiWait]: "WFI waits",
   [ObservationKind.WfiWake]: "WFI wakes",
 };
+
+const timelineObservationKinds = Object.keys(dropLabels).map(Number) as TimelineEvent["kind"][];
+const timelineMask = timelineObservationKinds.reduce<number>((mask, kind) => mask | (1 << kind), 0);
 
 const returnExplanations = {
   mret: "Restores the privilege saved in machine status and resumes at the address in mepc.",
@@ -46,7 +51,7 @@ const returnExplanations = {
 
 const pageSize = 100;
 
-function eventKind(event: ObservationEvent): TimelineKind {
+function eventKind(event: TimelineEvent): TimelineKind {
   switch (event.kind) {
     case ObservationKind.TrapEntry:
       return event.interrupt ? "interrupt" : "exception";
@@ -61,11 +66,11 @@ function eventKind(event: ObservationEvent): TimelineKind {
   }
 }
 
-function previousPrivilege(event: ObservationEvent): Privilege {
+function previousPrivilege(event: TimelineEvent): Privilege {
   return "previousPrivilege" in event ? event.previousPrivilege : event.privilege;
 }
 
-export function formatTimelineEntry(event: ObservationEvent, rate?: bigint) {
+export function formatTimelineEntry(event: TimelineEvent, rate?: bigint) {
   const kind = eventKind(event);
   const entry = {
     sequence: event.sequence.toString(),
@@ -121,7 +126,7 @@ function describeGaps(
   for (let index = start; index < end; index++) {
     const entry = entries[index]!;
     if (entry.kind !== "discontinuity") continue;
-    for (const kind of observationKinds) {
+    for (const kind of timelineObservationKinds) {
       if ((mask & (1 << kind)) !== 0) dropped += entry.dropped[kind] ?? 0n;
     }
     trimmed ||= (entry.trimmedMask & mask) !== 0;
@@ -144,8 +149,9 @@ export function timelinePage(
   rate?: bigint,
 ) {
   const events = history.entries.filter(
-    (event): event is ObservationEvent =>
+    (event): event is TimelineEvent =>
       event.kind !== "discontinuity" &&
+      event.kind !== ObservationKind.PcSample &&
       (filter.kind === undefined || eventKind(event) === filter.kind) &&
       (filter.privilege === undefined ||
         event.privilege === filter.privilege ||
@@ -156,12 +162,12 @@ export function timelinePage(
   const page = Math.min(requestedPage, lastPage);
   const end = total - page * pageSize;
   const start = Math.max(0, end - pageSize);
-  const dropCounts = observationKinds.map((kind) => ({
+  const dropCounts = timelineObservationKinds.map((kind) => ({
     label: dropLabels[kind],
     count: history.dropped[kind] ?? 0n,
   }));
   const gapMask =
-    filter.kind === undefined ? allObservationMask : 1 << observationKindForFilter[filter.kind];
+    filter.kind === undefined ? timelineMask : 1 << observationKindForFilter[filter.kind];
   let historyIndex = start === 0 ? 0 : history.entries.indexOf(events[start - 1]!) + 1;
   const entries = events.slice(start, end).map((event) => {
     const index = history.entries.indexOf(event, historyIndex);

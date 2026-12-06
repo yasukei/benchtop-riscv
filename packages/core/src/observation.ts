@@ -2,6 +2,9 @@
 export type Privilege = 0 | 1 | 3;
 export type TrapReturnInstruction = "mret" | "sret";
 
+/** The profile samples attempt 0 and every subsequent multiple of this interval. */
+export const pcSampleInterval = 4096;
+
 /**
  * Synchronous hart events. The attempt count is `epoch + BigInt(offset)`
  * at the start of the attempt that produced the event.
@@ -62,6 +65,18 @@ export interface HartObserver {
 
   /** Reports the resumed PC before any interrupt entry or instruction fetch. */
   onWfiWake?(epoch: bigint, offset: number, privilege: Privilege, pc: number): void;
+
+  /** Reports a running attempt boundary after any wake, before interrupt entry or fetch. */
+  onPcSample?(
+    epoch: bigint,
+    offset: number,
+    privilege: Privilege,
+    pc: number,
+    paged: boolean,
+  ): void;
+
+  /** Reports all grid points covered by one wait, starting at the supplied boundary. */
+  onWaitingSamples?(epoch: bigint, offset: number, count: number): void;
 }
 
 /** Kind indices are also the bit positions in an armed mask. */
@@ -71,12 +86,14 @@ export const ObservationKind = {
   SatpWrite: 2,
   WfiWait: 3,
   WfiWake: 4,
+  PcSample: 5,
 } as const;
 export type ObservationKind = (typeof ObservationKind)[keyof typeof ObservationKind];
 
 export const observationKinds: readonly ObservationKind[] = Object.values(ObservationKind);
 export const allObservationMask = (1 << observationKinds.length) - 1;
-export const defaultObservationMask = allObservationMask;
+export const pcSampleMask = 1 << ObservationKind.PcSample;
+export const defaultObservationMask = allObservationMask & ~pcSampleMask;
 
 export type ObservationDropCounts = Readonly<Partial<Record<ObservationKind, bigint>>>;
 
@@ -88,6 +105,16 @@ export interface SyscallArgumentCapture {
   readonly originalLength?: number;
   readonly status: "complete" | "truncated" | "unreadable";
 }
+
+export type PcSample =
+  | { readonly waiting: true; readonly count: number }
+  | {
+      readonly waiting: false;
+      readonly privilege: Privilege;
+      readonly pc: number;
+      /** Whether satp selected Sv32. M-mode instruction fetches still use physical addresses. */
+      readonly paged: boolean;
+    };
 
 interface EventHeader {
   readonly sequence: bigint;
@@ -132,6 +159,7 @@ export type ObservationEvent = EventHeader &
         readonly privilege: Privilege;
         readonly pc: number;
       }
+    | ({ readonly kind: typeof ObservationKind.PcSample } & PcSample)
   );
 
 export interface ObservationGap {

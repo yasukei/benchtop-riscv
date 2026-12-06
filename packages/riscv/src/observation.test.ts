@@ -1,4 +1,4 @@
-import { MachineInterrupt } from "@benchtop-riscv/core";
+import { MachineInterrupt, pcSampleInterval } from "@benchtop-riscv/core";
 import { describe, expect, it, vi } from "vitest";
 import { encodeI } from "./encoding.test-support.js";
 import { FakeBus, program, snapshotCsrs } from "./hart.test-support.js";
@@ -305,5 +305,125 @@ describe("hart observation", () => {
 
     expect(run(observer)).toEqual(run());
     expect(onEvent).toHaveBeenCalledTimes(5);
+  });
+});
+
+describe("passive PC sampling", () => {
+  const interval = pcSampleInterval;
+  const loop = 0x0000006f; // jal x0, 0
+
+  it("uses the attempt grid across slices, arming changes and reset", () => {
+    const { hart, bus } = program([increment, loop]);
+    const onPcSample = vi.fn<NonNullable<HartObserver["onPcSample"]>>();
+    hart.connectObserver({ onPcSample });
+    hart.step();
+    hart.setPcSampling(true);
+    hart.run(interval - 1);
+    expect(onPcSample).not.toHaveBeenCalled();
+    hart.step();
+    expect(onPcSample.mock.calls).toEqual([[0n, interval, 3, bus.base + 4, false]]);
+    hart.setPcSampling(false);
+    hart.run(interval - 1);
+    hart.setPcSampling(true);
+    hart.run(1);
+    expect(onPcSample.mock.lastCall).toEqual([0n, 2 * interval, 3, bus.base + 4, false]);
+    hart.reset(bus.base);
+    hart.run(1);
+    expect(onPcSample.mock.lastCall).toEqual([0n, 0, 3, bus.base, false]);
+    expect(onPcSample).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([false, true])(
+    "preserves an idle skip and its deadlines (device scheduled: %s)",
+    (scheduled) => {
+      function wait(sampling: boolean) {
+        const { hart, bus } = program([writeCsr(mie), wfi, increment, loop]);
+        const samples: unknown[][] = [];
+        const order: string[] = [];
+        const source = hart.connectInterruptSource(() => {
+          order.push("device");
+          source.setPending(MachineInterrupt.MTIP, true);
+        });
+        const onPcSample: NonNullable<HartObserver["onPcSample"]> = (...fields) => {
+          samples.push(fields);
+          order.push("sample");
+        };
+        const onWaitingSamples: NonNullable<HartObserver["onWaitingSamples"]> = (...fields) => {
+          samples.push(fields);
+        };
+        hart.connectObserver({ onPcSample, onWaitingSamples, onWfiWake: () => order.push("wake") });
+        hart.x[1] = 1 << MachineInterrupt.MTIP;
+        hart.run(2);
+        hart.setPcSampling(sampling);
+        if (scheduled) source.setDeadline(BigInt(4 * interval));
+        const deadline = hart.nextDeadline;
+        hart.run(4 * interval - 2);
+        const before = [hart.getAttemptCount(), hart.waiting, hart.nextDeadline];
+        expect(hart.getAttemptCount()).toBe(BigInt(4 * interval));
+        expect(hart.waiting).toBe(true);
+        expect(hart.nextDeadline).toBe(deadline);
+        expect(order).toEqual([]);
+        hart.step();
+        const after = [
+          hart.getAttemptCount(),
+          hart.waiting,
+          hart.nextDeadline,
+          hart.pc,
+          snapshotCsrs(hart),
+        ];
+        return { before, after, samples, order, resumePc: bus.base + 8 };
+      }
+
+      const disabled = wait(false);
+      const enabled = wait(true);
+      expect(enabled.before).toEqual(disabled.before);
+      expect(enabled.after).toEqual(disabled.after);
+      expect(disabled.samples).toEqual([]);
+      expect(enabled.samples).toEqual([
+        [0n, interval, 3],
+        scheduled ? [0n, 4 * interval, 3, enabled.resumePc, false] : [0n, 4 * interval, 1],
+      ]);
+      expect(enabled.order).toEqual(scheduled ? ["device", "wake", "sample"] : []);
+    },
+  );
+
+  it("samples the interrupted PC before an interrupt entry at the same boundary", () => {
+    const { hart, bus } = program([writeCsr(mstatus), writeCsr(mie, 2), wfi, loop]);
+    const events: unknown[][] = [];
+    const source = hart.connectInterruptSource(() =>
+      source.setPending(MachineInterrupt.MTIP, true),
+    );
+    hart.connectObserver({
+      onWfiWake: () => events.push(["wake"]),
+      onPcSample: (_epoch, attempt, privilege, pc) =>
+        events.push(["sample", attempt, privilege, pc]),
+      onTrapEntry: () => events.push(["trap"]),
+    });
+    hart.x[1] = 1 << 3; // MIE
+    hart.x[2] = 1 << MachineInterrupt.MTIP;
+    hart.run(3);
+    hart.setPcSampling(true);
+    source.setDeadline(BigInt(interval));
+    hart.run(interval - 2);
+    expect(events).toEqual([["wake"], ["sample", interval, 3, bus.base + 12], ["trap"]]);
+  });
+
+  it("keeps exact sample points across the attempt epoch", () => {
+    const { hart, bus } = program([wfi]);
+    const onWaitingSamples = vi.fn<NonNullable<HartObserver["onWaitingSamples"]>>();
+    hart.connectObserver({ onWaitingSamples });
+    hart.step();
+    const boundary = 2 ** 52;
+    hart["attemptOffset"] = boundary - interval;
+    hart.setPcSampling(true);
+    hart.run(2 * interval + 1);
+    expect(onWaitingSamples.mock.calls).toEqual([
+      [0n, boundary - interval, 1],
+      [BigInt(boundary), 0, 1],
+      [BigInt(boundary), interval, 1],
+    ]);
+    expect(hart.getAttemptCount()).toBe(BigInt(boundary + interval + 1));
+    expect(hart.pc).toBe(bus.base + 4);
+    expect(hart.nextDeadline).toBeUndefined();
   });
 });

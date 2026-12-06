@@ -127,6 +127,11 @@ export function App({ client }: { client: MachineClient }) {
           getSbiLog={workbench.getSbiLog}
           getSyscallLog={workbench.getSyscallLog}
           rate={view.virtualAttemptsPerSecond}
+          profile={{
+            view: view.profile,
+            onCommand: (command) => workbench.profileCommand(command),
+            onToggle: (open) => workbench.showKernelProfile(open, linuxAssetPath),
+          }}
         />
       </div>
     </main>

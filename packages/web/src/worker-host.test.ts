@@ -1,4 +1,10 @@
-import { defaultObservationMask, MachineInterrupt, ObservationKind } from "@benchtop-riscv/core";
+import {
+  defaultObservationMask,
+  MachineInterrupt,
+  ObservationKind,
+  pcSampleInterval,
+  pcSampleMask,
+} from "@benchtop-riscv/core";
 import type { MachineToUiMessage, StopReason, UiToMachineMessage } from "@benchtop-riscv/core";
 import * as machine from "@benchtop-riscv/machine";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -976,6 +982,41 @@ describe("Worker virt board pacing", () => {
     expect(scheduler.timers).toHaveLength(0);
   });
 
+  it("keeps an existing device sleep when profiling is armed or disarmed", () => {
+    const { board, host, posted, scheduler } = setupVirt([wfi, loop], 1);
+    // setupVirt supplies an existing board, so connect the host's recorder explicitly.
+    board.hart.connectObserver(vi.mocked(machine.createVirtBoard).mock.calls[0]?.[0]?.observer);
+    const source = board.hart.connectInterruptSource(() => {});
+    const deadline = BigInt(10 * pcSampleInterval);
+    source.setDeadline(deadline);
+    host.handle({ type: "run", requestId: 3 });
+    scheduler.tick();
+    const timer = scheduler.nextTimer;
+    expect(timer).toBeDefined();
+    const start = board.attemptCount;
+    const mask = defaultObservationMask | pcSampleMask;
+    host.handle({ type: "setObservationMask", requestId: 4, mask });
+    expect(board.nextDeadline).toBe(deadline);
+    expect(board.attemptCount).toBe(start);
+    expect(scheduler.nextTimer).toBe(timer);
+    expect(scheduler.tasks).toHaveLength(0);
+    scheduler.fireTimer();
+    host.handle({ type: "setObservationMask", requestId: 5, mask: defaultObservationMask });
+    const entries = posted.flatMap((message) =>
+      message.type === "state" ? message.observation.entries : [],
+    );
+    expect(entries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: ObservationKind.PcSample,
+          attempt: BigInt(pcSampleInterval),
+          waiting: true,
+          count: 9,
+        }),
+      ]),
+    );
+  });
+
   it("cancels a finite wait and advances the clock before delivering console input", () => {
     const { board, host, scheduler } = setupVirt([wfi, loop], 1);
     const start = board.attemptCount;
@@ -1332,6 +1373,32 @@ describe("Worker observation", () => {
     expect(state().observation.entries).toMatchObject([
       { kind: ObservationKind.TrapEntry, sequence: 0n },
     ]);
+  });
+
+  it("samples the first boot attempt and keeps sampling across reset", () => {
+    const { host, state } = setup();
+    host.handle({ type: "setObservationMask", requestId: 3, mask: pcSampleMask });
+    host.handle(makeBoot([loop]));
+    const step = () => host.handle({ type: "step", requestId: 6, count: pcSampleInterval + 1 });
+    for (const generation of [1, 2]) {
+      step();
+      expect(state().observation).toMatchObject({
+        generation,
+        entries: [
+          { kind: ObservationKind.PcSample, attempt: 0n, waiting: false, pc: base },
+          {
+            kind: ObservationKind.PcSample,
+            attempt: BigInt(pcSampleInterval),
+            waiting: false,
+            pc: base,
+          },
+        ],
+      });
+      host.handle({ type: "reset", requestId: 7 });
+    }
+    host.handle({ type: "setObservationMask", requestId: 8, mask: 0 });
+    step();
+    expect(state().observation.entries).toEqual([]);
   });
 
   it("carries the pre-boot mask onto a new board and clears observation only for accepted images", () => {

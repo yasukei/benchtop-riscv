@@ -5,6 +5,8 @@ import type {
   ObservationDropCounts,
   ObservationEvent,
 } from "@benchtop-riscv/core";
+import { KernelProfile } from "./kernel-profile.js";
+import type { ProfileSymbols } from "./kernel-profile.js";
 import { retentionGroup, retentionGroupCount } from "./retention.js";
 import { SbiCallLog } from "./sbi-log.js";
 import type { SbiLogSnapshot } from "./sbi-log.js";
@@ -49,6 +51,7 @@ function addDrops(
 export class ObservationHistory {
   private readonly sbiCalls = new SbiCallLog();
   private readonly syscalls = new SyscallLog();
+  private readonly profile = new KernelProfile();
   private generation = 0;
   private mask = defaultObservationMask;
   private nextSequence = 0n;
@@ -82,6 +85,18 @@ export class ObservationHistory {
     return this.syscalls.snapshot();
   }
 
+  profileStatus() {
+    return { mask: this.mask, ...this.profile.status() };
+  }
+
+  profileTable(symbols: ProfileSymbols) {
+    return this.profile.table(symbols);
+  }
+
+  clearProfile(): void {
+    this.profile.clear();
+  }
+
   /** Returns false for stale state messages. Messages from one Worker arrive in order. */
   accept(batch: ObservationBatch, arming?: ObservationArming, linuxGuest = false): boolean {
     if (batch.generation < this.generation) return false;
@@ -91,6 +106,7 @@ export class ObservationHistory {
       this.entries = [];
       this.dropped = {};
       this.lengths.fill(0);
+      this.profile.clear();
     }
     const first = batch.entries[0];
     const start = first?.kind === "gap" ? first.firstSequence : first?.sequence;
@@ -111,6 +127,8 @@ export class ObservationHistory {
           trimmedMask: 0,
           changedMask: 0,
         });
+      } else if (entry.kind === ObservationKind.PcSample) {
+        if (linuxGuest) this.profile.record(entry);
       } else {
         this.entries.push(entry);
         const group = retentionGroup[entry.kind];
@@ -118,6 +136,7 @@ export class ObservationHistory {
       }
     }
     addDrops(this.dropped, batch.dropped);
+    if (linuxGuest) this.profile.addDropped(batch.dropped[ObservationKind.PcSample] ?? 0n);
     this.nextSequence = batch.nextSequence;
 
     if (arming) {

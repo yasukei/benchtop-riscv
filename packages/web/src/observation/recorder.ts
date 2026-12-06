@@ -3,6 +3,7 @@ import {
   defaultObservationMask,
   ObservationKind,
   observationKinds,
+  pcSampleMask,
 } from "@benchtop-riscv/core";
 import type {
   HartObserver,
@@ -17,6 +18,8 @@ import { SyscallCaptureSlots } from "./syscall-capture.js";
 import type { ReadSyscallMemory } from "./syscall-capture.js";
 
 const capacityPerGroup = 256;
+// Allow for 100 ms between state messages and the virt Worker's 100 ms catch-up window.
+const pcSampleCapacity = 8192;
 const wordRange = 2 ** 32;
 const wideWordRange = BigInt(wordRange);
 const kindCount = observationKinds.length;
@@ -26,6 +29,8 @@ const payloadWidth = 17;
 export class ObservationRecorder {
   readonly observer: HartObserver = {};
   private mask = 0;
+  private readonly groupCapacities: readonly number[];
+  private readonly groupStarts: readonly number[];
   private readonly lengths = new Uint32Array(retentionGroupCount);
   private readonly oldestRolling = new Uint32Array(retentionGroupCount).fill(1);
 
@@ -49,14 +54,20 @@ export class ObservationRecorder {
   private sequenceEpoch = 0n;
   private drainedThrough = 0n;
 
-  constructor(
-    private readonly capacity = capacityPerGroup,
-    mask = defaultObservationMask,
-  ) {
-    if (!Number.isSafeInteger(capacity) || capacity < 2) {
+  constructor(capacity?: number, mask = defaultObservationMask) {
+    const groupCapacity = capacity ?? capacityPerGroup;
+    if (!Number.isSafeInteger(groupCapacity) || groupCapacity < 2) {
       throw new RangeError("Observation buffers need at least two slots per group");
     }
-    const slots = capacity * retentionGroupCount + 1;
+    const capacities = Array<number>(retentionGroupCount).fill(groupCapacity);
+    capacities[retentionGroup[ObservationKind.PcSample]] = capacity ?? pcSampleCapacity;
+    this.groupCapacities = capacities;
+    let slots = 1;
+    this.groupStarts = capacities.map((size) => {
+      const start = slots;
+      slots += size;
+      return start;
+    });
     this.previous = new Uint32Array(slots);
     this.next = new Uint32Array(slots);
     this.kinds = new Uint8Array(slots);
@@ -67,13 +78,17 @@ export class ObservationRecorder {
     this.payloads = new Uint32Array(slots * payloadWidth);
     this.gapCounts = new Uint32Array(slots * kindCount);
     this.gapEpochs = Array<bigint>(slots * kindCount).fill(0n);
-    this.firstTrapSlot = retentionGroup[ObservationKind.TrapEntry] * capacity + 1;
-    this.syscallCaptures = new SyscallCaptureSlots(capacity);
+    this.firstTrapSlot = this.groupStarts[retentionGroup[ObservationKind.TrapEntry]]!;
+    this.syscallCaptures = new SyscallCaptureSlots(groupCapacity);
     this.setMask(mask);
   }
 
   setSyscallMemoryReader(reader: ReadSyscallMemory | undefined): void {
     this.readSyscallMemory = reader;
+  }
+
+  get sampling(): boolean {
+    return (this.mask & pcSampleMask) !== 0;
   }
 
   setMask(requestedMask: number): ObservationArming {
@@ -87,6 +102,8 @@ export class ObservationRecorder {
     observer.onSatpWrite = mask & (1 << ObservationKind.SatpWrite) ? this.satpWrite : undefined;
     observer.onWfiWait = mask & (1 << ObservationKind.WfiWait) ? this.wfiWait : undefined;
     observer.onWfiWake = mask & (1 << ObservationKind.WfiWake) ? this.wfiWake : undefined;
+    observer.onPcSample = this.sampling ? this.pcSample : undefined;
+    observer.onWaitingSamples = this.sampling ? this.waitingSamples : undefined;
 
     return { mask, changedMask, sequence: this.watermark };
   }
@@ -114,14 +131,15 @@ export class ObservationRecorder {
   private reserve(kind: ObservationKind, epoch: bigint, attempt: number): number {
     const group = retentionGroup[kind];
     const length = this.lengths[group]!;
-    const first = group * this.capacity + 1;
+    const first = this.groupStarts[group]!;
+    const capacity = this.groupCapacities[group]!;
     let slot;
-    if (length < this.capacity) {
+    if (length < capacity) {
       slot = first + length;
       this.lengths[group] = length + 1;
     } else {
       const oldest = this.oldestRolling[group]!;
-      this.oldestRolling[group] = oldest + 1 === this.capacity ? 1 : oldest + 1;
+      this.oldestRolling[group] = oldest + 1 === capacity ? 1 : oldest + 1;
       slot = first + oldest;
       this.evict(slot);
     }
@@ -285,6 +303,32 @@ export class ObservationRecorder {
     this.payloads[start + 1] = pc;
   }
 
+  private readonly pcSample: NonNullable<HartObserver["onPcSample"]> = (
+    epoch,
+    attempt,
+    privilege,
+    pc,
+    paged,
+  ) => {
+    const start = this.reserve(ObservationKind.PcSample, epoch, attempt);
+    this.payloads[start] = 0;
+    this.payloads[start + 1] = privilege;
+    this.payloads[start + 2] = pc;
+    this.payloads[start + 3] = Number(paged);
+  };
+
+  private readonly waitingSamples: NonNullable<HartObserver["onWaitingSamples"]> = (
+    epoch,
+    attempt,
+    count,
+  ) => {
+    const start = this.reserve(ObservationKind.PcSample, epoch, attempt);
+    this.payloads[start] = 1;
+    // A single skip can cover more grid points than fit in a 32-bit word.
+    this.payloads[start + 1] = count;
+    this.payloads[start + 2] = Math.floor(count / wordRange);
+  };
+
   drain(generation: number): ObservationBatch {
     const entries: (ObservationEvent | ObservationGap)[] = [];
     const dropped: Partial<Record<ObservationKind, bigint>> = {};
@@ -371,6 +415,24 @@ export class ObservationRecorder {
           oldValue: data[start + 1]!,
           newValue: data[start + 2]!,
         };
+      case ObservationKind.PcSample:
+        return data[start]
+          ? {
+              kind,
+              sequence,
+              attempt,
+              waiting: true,
+              count: data[start + 2]! * wordRange + data[start + 1]!,
+            }
+          : {
+              kind,
+              sequence,
+              attempt,
+              waiting: false,
+              privilege: data[start + 1] as Privilege,
+              pc: data[start + 2]!,
+              paged: data[start + 3] !== 0,
+            };
       case ObservationKind.WfiWait:
       case ObservationKind.WfiWake:
         return {

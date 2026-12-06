@@ -141,6 +141,7 @@ export function createWorkerHost(
     sliceToken++;
     generation++;
     recorder.clear();
+    program?.board.hart.setPcSampling(recorder.sampling);
     // The observer reads as U-mode before the trap handler can change satp or the buffer.
     const hart = program?.kind === "virt" ? program.board.hart : undefined;
     recorder.setSyscallMemoryReader(
@@ -415,9 +416,15 @@ export function createWorkerHost(
             execute(message.count);
           }
           break;
-        case "setObservationMask":
-          postState(message.requestId, recorder.setMask(message.mask));
+        case "setObservationMask": {
+          const wasSampling = recorder.sampling;
+          const arming = recorder.setMask(message.mask);
+          if (recorder.sampling !== wasSampling) {
+            program?.board.hart.setPcSampling(recorder.sampling);
+          }
+          postState(message.requestId, arming);
           return;
+        }
         case "reset":
           if (program) {
             try {

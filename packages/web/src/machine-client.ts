@@ -1,5 +1,6 @@
 import type { MachineToUiMessage, UiToMachineMessage } from "@benchtop-riscv/core";
 import { ObservationHistory } from "./observation/history.js";
+import type { ProfileSymbols } from "./observation/kernel-profile.js";
 import type { SbiLogSnapshot } from "./observation/sbi-log.js";
 import type { SyscallLogSnapshot } from "./observation/syscall-log.js";
 
@@ -58,6 +59,18 @@ export class MachineClient {
 
   getSyscallLog(): SyscallLogSnapshot {
     return this.observation.syscallSnapshot();
+  }
+
+  getProfileStatus() {
+    return this.observation.profileStatus();
+  }
+
+  getProfileTable(symbols: ProfileSymbols) {
+    return this.observation.profileTable(symbols);
+  }
+
+  clearProfile(): void {
+    this.observation.clearProfile();
   }
 
   /** Reserve an ID before posting so the caller can record the pending request. */

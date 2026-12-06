@@ -1,3 +1,5 @@
+import { KernelProfile } from "./KernelProfile.js";
+import type { KernelProfileProps } from "./KernelProfile.js";
 import { SbiLog } from "./SbiLog.js";
 import type { SbiLogProps } from "./SbiLog.js";
 import { SyscallLog } from "./SyscallLog.js";
@@ -13,7 +15,10 @@ export function Inspector({
   generation,
   rate,
   getObservation,
-}: { cpu: ReturnType<typeof cpuStateView> } & TrapTimelineProps & SbiLogProps & SyscallLogProps) {
+  profile,
+}: { cpu: ReturnType<typeof cpuStateView>; profile: KernelProfileProps } & TrapTimelineProps &
+  SbiLogProps &
+  SyscallLogProps) {
   return (
     <section aria-labelledby="inspector-heading" className="panel inspector">
       <h2 id="inspector-heading">Inspector</h2>
@@ -22,6 +27,7 @@ export function Inspector({
       {rate !== undefined && (
         <SyscallLog generation={generation} rate={rate} getSyscallLog={getSyscallLog} />
       )}
+      <KernelProfile {...profile} />
       <details open>
         <summary>CPU state</summary>
         {cpu ? (

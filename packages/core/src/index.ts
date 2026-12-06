@@ -14,6 +14,8 @@ export {
   defaultObservationMask,
   ObservationKind,
   observationKinds,
+  pcSampleInterval,
+  pcSampleMask,
 } from "./observation.js";
 export type {
   HartObserver,
@@ -22,6 +24,7 @@ export type {
   ObservationDropCounts,
   ObservationEvent,
   ObservationGap,
+  PcSample,
   Privilege,
   SyscallArgumentCapture,
   TrapReturnInstruction,
