@@ -5,6 +5,7 @@ import { setImmediate } from "node:timers/promises";
 import { gunzipSync } from "node:zlib";
 import {
   allObservationMask,
+  defaultObservationMask,
   observationKinds,
   ObservationKind,
   pcSampleInterval,
@@ -100,7 +101,8 @@ it("boots identically with every implemented observation kind armed and with non
 });
 
 it("decodes Base probes and Timer calls from the pinned OpenSBI boot", async ({ signal }) => {
-  const { sbi } = await boot(allObservationMask, signal);
+  const { sbi, recordedMask } = await boot(defaultObservationMask, signal);
+  expect(recordedMask).toBe(defaultObservationMask);
   expect(sbi.calls).toEqual(
     expect.arrayContaining([
       expect.objectContaining({

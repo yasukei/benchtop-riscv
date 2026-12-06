@@ -12,13 +12,19 @@ export type {
 export {
   allObservationMask,
   defaultObservationMask,
+  mmioAccessMask,
+  ObservedDevice,
+  plicSourceLine,
   ObservationKind,
   observationKinds,
   pcSampleInterval,
   pcSampleMask,
 } from "./observation.js";
 export type {
+  DeviceObserver,
   HartObserver,
+  MachineObserver,
+  ObservedInterruptLine,
   ObservationArming,
   ObservationBatch,
   ObservationDropCounts,

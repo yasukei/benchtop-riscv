@@ -31,15 +31,21 @@ export interface TimelineFilter {
   readonly privilege?: Privilege;
 }
 
-type TimelineEvent = Exclude<ObservationEvent, { kind: typeof ObservationKind.PcSample }>;
-
-const dropLabels: Record<TimelineEvent["kind"], string> = {
+const dropLabels = {
   [ObservationKind.TrapEntry]: "Trap entries",
   [ObservationKind.TrapReturn]: "Trap returns",
   [ObservationKind.SatpWrite]: "satp writes",
   [ObservationKind.WfiWait]: "WFI waits",
   [ObservationKind.WfiWake]: "WFI wakes",
 };
+
+type TimelineEvent = Extract<ObservationEvent, { kind: keyof typeof dropLabels }>;
+
+function isTimelineEvent(
+  event: ObservationHistorySnapshot["entries"][number],
+): event is TimelineEvent {
+  return Object.hasOwn(dropLabels, event.kind);
+}
 
 const timelineObservationKinds = Object.keys(dropLabels).map(Number) as TimelineEvent["kind"][];
 const timelineMask = timelineObservationKinds.reduce<number>((mask, kind) => mask | (1 << kind), 0);
@@ -150,8 +156,7 @@ export function timelinePage(
 ) {
   const events = history.entries.filter(
     (event): event is TimelineEvent =>
-      event.kind !== "discontinuity" &&
-      event.kind !== ObservationKind.PcSample &&
+      isTimelineEvent(event) &&
       (filter.kind === undefined || eventKind(event) === filter.kind) &&
       (filter.privilege === undefined ||
         event.privilege === filter.privilege ||

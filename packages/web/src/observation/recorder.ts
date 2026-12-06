@@ -1,16 +1,22 @@
 import {
   allObservationMask,
   defaultObservationMask,
+  mmioAccessMask,
   ObservationKind,
   observationKinds,
   pcSampleMask,
 } from "@benchtop-riscv/core";
 import type {
+  AccessSize,
+  DeviceObserver,
   HartObserver,
+  MachineObserver,
   ObservationArming,
   ObservationBatch,
   ObservationEvent,
   ObservationGap,
+  ObservedDevice,
+  ObservedInterruptLine,
   Privilege,
 } from "@benchtop-riscv/core";
 import { retentionGroup, retentionGroupCount } from "./retention.js";
@@ -27,7 +33,7 @@ const payloadWidth = 17;
 
 /** Fixed storage on the producer side. Only drain materializes event or gap objects. */
 export class ObservationRecorder {
-  readonly observer: HartObserver = {};
+  readonly observer: MachineObserver = {};
   private mask = 0;
   private readonly groupCapacities: readonly number[];
   private readonly groupStarts: readonly number[];
@@ -104,6 +110,9 @@ export class ObservationRecorder {
     observer.onWfiWake = mask & (1 << ObservationKind.WfiWake) ? this.wfiWake : undefined;
     observer.onPcSample = this.sampling ? this.pcSample : undefined;
     observer.onWaitingSamples = this.sampling ? this.waitingSamples : undefined;
+    observer.onMmioAccess = mask & mmioAccessMask ? this.mmioAccess : undefined;
+    observer.onInterruptLine =
+      mask & (1 << ObservationKind.InterruptLine) ? this.interruptLine : undefined;
 
     return { mask, changedMask, sequence: this.watermark };
   }
@@ -329,6 +338,38 @@ export class ObservationRecorder {
     this.payloads[start + 2] = Math.floor(count / wordRange);
   };
 
+  private readonly mmioAccess: NonNullable<DeviceObserver["onMmioAccess"]> = (
+    attempt,
+    device,
+    offset,
+    size,
+    value,
+    write,
+  ) => {
+    const start = this.reserve(ObservationKind.MmioAccess, attempt, 0);
+    const data = this.payloads;
+    data[start] = device;
+    data[start + 1] = offset;
+    data[start + 2] = size;
+    data[start + 3] = value;
+    data[start + 4] = Number(write);
+  };
+
+  private readonly interruptLine: NonNullable<DeviceObserver["onInterruptLine"]> = (
+    attempt,
+    device,
+    line,
+    asserted,
+    source,
+  ) => {
+    const start = this.reserve(ObservationKind.InterruptLine, attempt, 0);
+    const data = this.payloads;
+    data[start] = device;
+    data[start + 1] = line;
+    data[start + 2] = Number(asserted);
+    data[start + 3] = source;
+  };
+
   drain(generation: number): ObservationBatch {
     const entries: (ObservationEvent | ObservationGap)[] = [];
     const dropped: Partial<Record<ObservationKind, bigint>> = {};
@@ -433,6 +474,27 @@ export class ObservationRecorder {
               pc: data[start + 2]!,
               paged: data[start + 3] !== 0,
             };
+      case ObservationKind.MmioAccess:
+        return {
+          kind,
+          sequence,
+          attempt,
+          device: data[start] as ObservedDevice,
+          offset: data[start + 1]!,
+          size: data[start + 2] as AccessSize,
+          value: data[start + 3]!,
+          write: data[start + 4] !== 0,
+        };
+      case ObservationKind.InterruptLine:
+        return {
+          kind,
+          sequence,
+          attempt,
+          device: data[start] as ObservedDevice,
+          line: data[start + 1] as ObservedInterruptLine,
+          asserted: data[start + 2] !== 0,
+          source: data[start + 3]!,
+        };
       case ObservationKind.WfiWait:
       case ObservationKind.WfiWake:
         return {

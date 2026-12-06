@@ -1,5 +1,12 @@
-import { BusError, MachineInterrupt, SupervisorInterrupt } from "@benchtop-riscv/core";
+import {
+  BusError,
+  MachineInterrupt,
+  ObservedDevice,
+  SupervisorInterrupt,
+} from "@benchtop-riscv/core";
 import type { AccessSize, Device, InterruptSource, LevelInterruptLine } from "@benchtop-riscv/core";
+
+import type { DeviceObservation } from "./device-observation.js";
 
 // QEMU virt exposes IDs 1–95. ID 0 is reserved for a claim with no interrupt.
 const sourceCount = 95;
@@ -10,6 +17,40 @@ const enableBase = 0x002000;
 const enableStride = 0x80;
 const machineContext = 0x200000;
 const supervisorContext = 0x201000;
+
+export const plicRegisterNames: Readonly<Partial<Record<number, string>>> = (() => {
+  const names: Record<number, string> = {};
+  for (let id = 0; id <= sourceCount; id++) names[4 * id] = `priority[${id}]`;
+  for (let word = 0; word < wordCount; word++) {
+    names[pendingBase + 4 * word] = `pending[${word}]`;
+    names[enableBase + 4 * word] = `enable[M][${word}]`;
+    names[enableBase + enableStride + 4 * word] = `enable[S][${word}]`;
+  }
+  names[machineContext] = "threshold[M]";
+  names[machineContext + 4] = "claim/complete[M]";
+  names[supervisorContext] = "threshold[S]";
+  names[supervisorContext + 4] = "claim/complete[S]";
+  return names;
+})();
+
+interface PlicContextSnapshot {
+  /** Packed enable bits. Word n covers source IDs 32n through 32n + 31. */
+  readonly enable: readonly number[];
+  readonly threshold: number;
+}
+
+export interface PlicSnapshot {
+  readonly sources: readonly {
+    readonly id: number;
+    readonly pending: boolean;
+    readonly priority: number;
+  }[];
+  readonly claimedSources: readonly number[];
+  readonly machine: PlicContextSnapshot;
+  readonly supervisor: PlicContextSnapshot;
+  readonly meip: boolean;
+  readonly seip: boolean;
+}
 
 /** SiFive-layout PLIC with machine and supervisor contexts for hart 0. */
 export class Plic implements Device {
@@ -22,10 +63,13 @@ export class Plic implements Device {
   private readonly claimed = new Uint32Array(wordCount);
   private readonly enables = new Uint32Array(2 * wordCount);
   private readonly thresholds = new Uint8Array(2);
+  private meip = false;
+  private seip = false;
 
   constructor(
     readonly base: number,
     private readonly interrupt: InterruptSource,
+    private readonly observation?: DeviceObservation,
   ) {
     if (base % 4 !== 0) throw new RangeError("PLIC base must be word-aligned");
     this.reset();
@@ -58,18 +102,51 @@ export class Plic implements Device {
     this.updateInterrupts();
   }
 
+  inspect(): PlicSnapshot {
+    const claimedSources: number[] = [];
+    const sources: PlicSnapshot["sources"][number][] = [];
+    for (let id = 1; id <= sourceCount; id++) {
+      const word = id >>> 5;
+      const bit = 1 << (id & 31);
+      sources.push({
+        id,
+        pending: (this.pending[word]! & bit) !== 0,
+        priority: this.priorities[id]!,
+      });
+      if ((this.claimed[word]! & bit) !== 0) claimedSources.push(id);
+    }
+    return {
+      sources,
+      claimedSources,
+      machine: {
+        enable: Array.from(this.enables.subarray(0, wordCount)),
+        threshold: this.thresholds[0]!,
+      },
+      supervisor: {
+        enable: Array.from(this.enables.subarray(wordCount)),
+        threshold: this.thresholds[1]!,
+      },
+      meip: this.meip,
+      seip: this.seip,
+    };
+  }
+
   load(offset: number, size: AccessSize): number {
     if (size !== 4 || offset % 4 !== 0) throw new BusError(this.base + offset, "load");
 
+    if (offset === machineContext + 4) return this.claim(0, offset);
+    if (offset === supervisorContext + 4) return this.claim(1, offset);
+    const value = this.readRegister(offset);
+    this.observation?.access(ObservedDevice.Plic, offset, size, value, false);
+    return value;
+  }
+
+  private readRegister(offset: number): number {
     switch (offset) {
       case machineContext:
         return this.thresholds[0]!;
       case supervisorContext:
         return this.thresholds[1]!;
-      case machineContext + 4:
-        return this.claim(0);
-      case supervisorContext + 4:
-        return this.claim(1);
     }
     if (offset <= 4 * sourceCount) return this.priorities[offset >>> 2] ?? 0;
     const pendingWord = (offset - pendingBase) / 4;
@@ -81,6 +158,7 @@ export class Plic implements Device {
 
   store(offset: number, size: AccessSize, value: number): void {
     if (size !== 4 || offset % 4 !== 0) throw new BusError(this.base + offset, "store");
+    this.observation?.access(ObservedDevice.Plic, offset, size, value, true);
 
     switch (offset) {
       case machineContext:
@@ -136,15 +214,16 @@ export class Plic implements Device {
     return selected;
   }
 
-  private claim(context: number): number {
+  private claim(context: number, offset: number): number {
     const id = this.select(context);
     if (id !== 0) {
       const word = id >>> 5;
       const bit = 1 << (id & 31);
       this.pending[word] = this.pending[word]! & ~bit;
       this.claimed[word] = this.claimed[word]! | bit;
-      this.updateInterrupts();
     }
+    this.observation?.access(ObservedDevice.Plic, offset, 4, id, false);
+    if (id !== 0) this.updateInterrupts();
     return id;
   }
 
@@ -159,7 +238,17 @@ export class Plic implements Device {
   }
 
   private updateInterrupts(): void {
-    this.interrupt.setPending(MachineInterrupt.MEIP, this.select(0) !== 0);
-    this.interrupt.setPending(SupervisorInterrupt.SEIP, this.select(1) !== 0);
+    const meip = this.select(0) !== 0;
+    this.interrupt.setPending(MachineInterrupt.MEIP, meip);
+    if (meip !== this.meip) {
+      this.meip = meip;
+      this.observation?.line(ObservedDevice.Plic, MachineInterrupt.MEIP, meip);
+    }
+    const seip = this.select(1) !== 0;
+    this.interrupt.setPending(SupervisorInterrupt.SEIP, seip);
+    if (seip !== this.seip) {
+      this.seip = seip;
+      this.observation?.line(ObservedDevice.Plic, SupervisorInterrupt.SEIP, seip);
+    }
   }
 }

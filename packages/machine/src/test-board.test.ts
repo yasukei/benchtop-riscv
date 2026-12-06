@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MachineInterrupt, ObservedDevice } from "@benchtop-riscv/core";
 import type { StopReason } from "@benchtop-riscv/core";
 import { parseElf } from "@benchtop-riscv/elf";
 import type { ElfFile } from "@benchtop-riscv/elf";
@@ -327,4 +328,41 @@ describe("test board execution", () => {
       expect(() => createTestBoard({ ramSize: 512 }).run(budget)).toThrowError(RangeError);
     },
   );
+});
+
+it("observes the ELF board's CLINT and snapshots it at the board's current attempt", () => {
+  const mmio = vi.fn();
+  const line = vi.fn();
+  const board = createTestBoard({
+    ramSize: 512,
+    observer: { onMmioAccess: mmio, onInterruptLine: line },
+  });
+  const words = [
+    0x0200_40b7, // lui x1, 0x02004
+    0x0000_a023, // sw x0, 0(x1): mtimecmp low
+    0x0000_a223, // sw x0, 4(x1): mtimecmp high
+    loop,
+  ];
+  board.load(makeElf({ words }));
+  board.run(20);
+  expect(mmio.mock.calls).toEqual([
+    [1n, ObservedDevice.Clint, 0x4000, 4, 0, true],
+    [2n, ObservedDevice.Clint, 0x4004, 4, 0, true],
+  ]);
+  expect(line).toHaveBeenCalledExactlyOnceWith(
+    2n,
+    ObservedDevice.Clint,
+    MachineInterrupt.MTIP,
+    true,
+    0,
+  );
+  expect(board.inspectDevices()).toMatchObject({
+    attemptCount: 20n,
+    clint: { mtime: 2n, mtimecmp: 0n, mtip: true },
+  });
+  board.load(makeElf());
+  expect(board.inspectDevices()).toMatchObject({
+    attemptCount: 0n,
+    clint: { mtime: 0n, mtimecmp: 0xffff_ffff_ffff_ffffn, mtip: false },
+  });
 });

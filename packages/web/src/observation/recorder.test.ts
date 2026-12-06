@@ -1,5 +1,8 @@
 import {
   defaultObservationMask,
+  MachineInterrupt,
+  mmioAccessMask,
+  ObservedDevice,
   ObservationKind,
   pcSampleInterval,
   pcSampleMask,
@@ -163,4 +166,72 @@ it("keeps a catch-up burst of profile samples without increasing the limits for 
   const batch = recorder.drain(1);
   expect(batch.dropped).toEqual({ [SatpWrite]: BigInt(count - 256) });
   expect(batch.entries.filter(({ kind }) => kind === ObservationKind.PcSample)).toHaveLength(count);
+});
+
+it("arms line changes by default and gives MMIO losses their own group", () => {
+  const recorder = new ObservationRecorder(2);
+  const { MmioAccess, InterruptLine } = ObservationKind;
+  const attempt = 2n ** 60n + 5n;
+  const device = ObservedDevice.Clint;
+  const line = recorder.observer.onInterruptLine!;
+  expect(recorder.observer.onMmioAccess).toBeUndefined();
+  line(attempt, device, MachineInterrupt.MSIP, true, 0);
+  expect(recorder.setMask(defaultObservationMask | mmioAccessMask)).toMatchObject({
+    changedMask: mmioAccessMask,
+    sequence: 1n,
+  });
+  const access = recorder.observer.onMmioAccess!;
+  access(attempt, device, 0, 4, 0xffff_ffff, true);
+  access(attempt, device, 0, 4, 1, false);
+  line(attempt, device, MachineInterrupt.MSIP, false, 0);
+  access(attempt + 1n, device, 0, 4, 0, false);
+  expect(structuredClone(recorder.drain(1))).toEqual({
+    generation: 1,
+    nextSequence: 5n,
+    dropped: { [MmioAccess]: 1n },
+    entries: [
+      {
+        kind: InterruptLine,
+        sequence: 0n,
+        attempt,
+        device,
+        line: MachineInterrupt.MSIP,
+        asserted: true,
+        source: 0,
+      },
+      {
+        kind: MmioAccess,
+        sequence: 1n,
+        attempt,
+        device,
+        offset: 0,
+        size: 4,
+        value: 0xffff_ffff,
+        write: true,
+      },
+      { kind: "gap", firstSequence: 2n, lastSequence: 2n, dropped: { [MmioAccess]: 1n } },
+      {
+        kind: InterruptLine,
+        sequence: 3n,
+        attempt,
+        device,
+        line: MachineInterrupt.MSIP,
+        asserted: false,
+        source: 0,
+      },
+      {
+        kind: MmioAccess,
+        sequence: 4n,
+        attempt: attempt + 1n,
+        device,
+        offset: 0,
+        size: 4,
+        value: 0,
+        write: false,
+      },
+    ],
+  });
+  recorder.setMask(0);
+  expect(recorder.observer.onMmioAccess).toBeUndefined();
+  expect(recorder.observer.onInterruptLine).toBeUndefined();
 });
