@@ -1,3 +1,4 @@
+import { pcSampleMask } from "@benchtop-riscv/core";
 import type {
   CpuCsr,
   CpuSnapshot,
@@ -9,13 +10,16 @@ import { disassemble } from "@benchtop-riscv/riscv";
 import { nextConnection, type Connection } from "./connection.js";
 import { formatHex } from "./format.js";
 import { GuestConsole } from "./guest-console.js";
-import { fetchLinuxImages } from "./linux-images.js";
+import { fetchLinuxImages, fetchLinuxSymbols } from "./linux-images.js";
 import type { ClientEvent, MachineClient } from "./machine-client.js";
 import { csrExplanations, decodeCsr, describeCpu } from "./observation/cpu-state.js";
+import type { ProfileSymbols } from "./observation/kernel-profile.js";
 import type { SbiLogSnapshot } from "./observation/sbi-log.js";
 import type { SyscallLogSnapshot } from "./observation/syscall-log.js";
 
 export type Command = "run" | "pause" | "step" | "reset";
+
+export type ProfileCommand = "start" | "stop" | "clear";
 
 type StateMessage = Extract<MachineToUiMessage, { type: "state" }>;
 
@@ -140,19 +144,34 @@ export class Workbench {
   private loadError = "";
   private bootError = "";
   private bootRequest: AbortController | undefined;
+  private profileRequest: { id: number; command: ProfileCommand } | undefined;
+  private profileDirectory: string | undefined;
+  private profileDownload: AbortController | undefined;
+  private profileSymbols: ProfileSymbols | undefined;
+  private profileError = "";
   readonly guestConsole = new GuestConsole((bytes) => {
     if (this.view.consoleInputEnabled) this.client.send({ type: "consoleInput", bytes });
   });
   private active = false;
   private readonly listeners = new Set<() => void>();
-  private view = this.createView();
+  private view: ReturnType<Workbench["createView"]>;
 
   constructor(
     private readonly client: Pick<
       MachineClient,
-      "allocateRequestId" | "send" | "subscribe" | "getObservation" | "getSbiLog" | "getSyscallLog"
+      | "allocateRequestId"
+      | "send"
+      | "subscribe"
+      | "getObservation"
+      | "getSbiLog"
+      | "getSyscallLog"
+      | "getProfileStatus"
+      | "getProfileTable"
+      | "clearProfile"
     >,
-  ) {}
+  ) {
+    this.view = this.createView();
+  }
 
   getSnapshot = () => this.view;
   subscribe = (listener: () => void) => {
@@ -168,12 +187,15 @@ export class Workbench {
     this.client.send({ type: "hello" });
     return () => {
       this.active = false;
+      this.profileRequest = undefined;
       if (this.bootRequest) {
         this.bootRequest.abort();
         this.bootRequest = undefined;
         this.pending = undefined;
         this.publish();
       }
+      this.profileDownload?.abort();
+      this.profileDownload = undefined;
       unsubscribe();
     };
   }
@@ -230,6 +252,54 @@ export class Workbench {
 
   getSyscallLog = (): SyscallLogSnapshot => this.client.getSyscallLog();
 
+  profileCommand(command: ProfileCommand): void {
+    if (this.connection.state !== "ready" || this.profileRequest) return;
+    const { mask } = this.client.getProfileStatus();
+    const nextMask =
+      command === "start" ? mask | pcSampleMask : command === "stop" ? mask & ~pcSampleMask : mask;
+    const id = this.client.allocateRequestId();
+    this.profileRequest = { id, command };
+    this.publish();
+    this.client.send({ type: "setObservationMask", requestId: id, mask: nextMask });
+  }
+
+  showKernelProfile(open: boolean, directory: string): void {
+    this.profileDirectory = open ? directory : undefined;
+    if (open) {
+      this.profileError = "";
+      void this.loadProfileSymbols();
+    }
+    this.publish();
+  }
+
+  private async loadProfileSymbols(): Promise<void> {
+    const directory = this.profileDirectory;
+    if (
+      !directory ||
+      this.program?.kind !== "linux" ||
+      this.client.getProfileStatus().total === 0n ||
+      this.profileSymbols ||
+      this.profileError ||
+      this.profileDownload
+    )
+      return;
+    const request = new AbortController();
+    this.profileDownload = request;
+    try {
+      const symbols = await fetchLinuxSymbols(directory, request.signal);
+      if (!request.signal.aborted) this.profileSymbols = symbols;
+    } catch (error) {
+      if (request.signal.aborted) return;
+      this.profileError = error instanceof Error ? error.message : "Cannot load guest symbols";
+    } finally {
+      request.abort();
+      if (this.profileDownload === request) {
+        this.profileDownload = undefined;
+        this.publish();
+      }
+    }
+  }
+
   setObservationMask(mask: number): number | undefined {
     if (this.connection.state !== "ready") return;
     const requestId = this.client.allocateRequestId();
@@ -255,6 +325,7 @@ export class Workbench {
     switch (event.type) {
       case "state":
         this.receiveState(event);
+        void this.loadProfileSymbols();
         break;
       case "loadError":
         if (this.pending?.kind === "load" && this.pending.requestId === event.requestId) {
@@ -266,6 +337,7 @@ export class Workbench {
       case "connectionError":
         if (this.linuxProgress()) this.bootError = "The machine Worker disconnected";
         this.bootRequest?.abort();
+        this.profileRequest = undefined;
         this.pending = undefined;
         break;
       case "ready":
@@ -278,6 +350,12 @@ export class Workbench {
   }
 
   private receiveState(state: StateMessage): void {
+    const profileRequest = this.profileRequest;
+    if (profileRequest && profileRequest.id === state.requestId && state.observationArming) {
+      // The client has already consumed samples before this Worker command boundary.
+      if (profileRequest.command === "clear") this.client.clearProfile();
+      this.profileRequest = undefined;
+    }
     this.previous = this.state;
     this.state = state;
     const pending = this.pending;
@@ -310,10 +388,29 @@ export class Workbench {
     return "";
   }
 
+  private profileView() {
+    const { mask, total, dropped } = this.client.getProfileStatus();
+    const symbols = this.profileSymbols;
+    return {
+      available: this.connection.state === "ready" && !this.profileRequest,
+      recording: (mask & pcSampleMask) !== 0,
+      linuxLoaded: this.program?.kind === "linux",
+      total,
+      dropped,
+      loading: this.profileDownload !== undefined,
+      error: this.profileError,
+      table:
+        this.profileDirectory && this.program?.kind === "linux" && symbols && total > 0n
+          ? this.client.getProfileTable(symbols)
+          : undefined,
+    };
+  }
+
   private createView() {
     const state = this.state;
     return {
       connection: connectionText(this.connection),
+      profile: this.profileView(),
       fileName: this.program?.kind === "elf" ? this.program.name : "No ELF loaded",
       linuxLoaded: this.program?.kind === "linux",
       linuxProgress: this.linuxProgress(),

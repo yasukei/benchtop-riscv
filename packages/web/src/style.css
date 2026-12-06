@@ -190,8 +190,21 @@ td {
 
 .trap-timeline,
 .sbi-call-log,
-.syscall-log {
+.syscall-log,
+.kernel-profile {
   margin-bottom: 16px;
+}
+
+.kernel-profile .controls {
+  margin-bottom: 6px;
+}
+
+.kernel-profile th[scope="row"] {
+  overflow-wrap: anywhere;
+}
+
+.kernel-profile td {
+  white-space: nowrap;
 }
 
 .syscall-scroll {

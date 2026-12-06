@@ -8,6 +8,11 @@ const bootTimeout = 120_000;
 
 test("inspects the pinned Linux guest across views on one boot", async ({ page }) => {
   test.setTimeout(bootTimeout + 30_000);
+  const symbolRequests: string[] = [];
+  page.on("request", (request) => {
+    const name = new URL(request.url()).pathname.split("/").at(-1);
+    if (name?.endsWith(".sym.gz")) symbolRequests.push(name);
+  });
   await page.goto("./");
   const inspector = page.getByRole("region", { name: "Inspector" });
   const terminal = page.getByRole("region", { name: "Linux terminal" });
@@ -26,11 +31,40 @@ test("inspects the pinned Linux guest across views on one boot", async ({ page }
     ).toBeVisible();
   }
 
+  await test.step("Start a profile before booting", async () => {
+    await inspector.getByRole("button", { name: "Start profile" }).click();
+    await expect(inspector.getByRole("button", { name: "Stop profile" })).toBeEnabled();
+    expect(symbolRequests).toEqual([]);
+  });
+
   await test.step("Boot Linux to the shell", async () => {
     await page.getByRole("button", { name: "Boot Linux" }).click();
     await expect(
       terminal.getByRole("listitem").filter({ hasText: /^benchtop-riscv:#\s*$/ }),
     ).toHaveText("benchtop-riscv:#", { timeout: bootTimeout });
+  });
+
+  await test.step("Open the profile and see hot kernel functions", async () => {
+    await inspector.getByRole("button", { name: "Stop profile" }).click();
+    await expect(inspector.getByRole("button", { name: "Start profile" })).toBeEnabled();
+    expect(symbolRequests).toEqual([]);
+    await inspector.getByText("Kernel profile", { exact: true }).click();
+    const profile = inspector.getByRole("table", { name: "Kernel profile samples" });
+    const kernel = profile.getByRole("rowgroup").filter({
+      has: page.getByRole("rowheader", { name: "Linux kernel", exact: true }),
+    });
+    await expect(kernel.getByRole("row").nth(1)).toBeVisible();
+    await expect(kernel.getByRole("rowheader", { name: "__memset", exact: true })).toBeVisible();
+    expect(symbolRequests.sort()).toEqual(["fw_dynamic.sym.gz", "vmlinux.sym.gz"]);
+
+    await inspector.getByText("Kernel profile", { exact: true }).click();
+    await inspector.getByText("Kernel profile", { exact: true }).click();
+    await expect(profile).toBeVisible();
+    expect(symbolRequests).toHaveLength(2);
+    await inspector.getByRole("button", { name: "Clear profile" }).click();
+    await expect(inspector.getByText("No samples recorded.")).toBeVisible();
+    await expect(profile).toHaveCount(0);
+    await inspector.getByText("Kernel profile", { exact: true }).click();
   });
 
   // Future inspector views add steps to this test and share the booted page.

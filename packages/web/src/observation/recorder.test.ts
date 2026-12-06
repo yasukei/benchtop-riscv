@@ -1,4 +1,9 @@
-import { ObservationKind } from "@benchtop-riscv/core";
+import {
+  defaultObservationMask,
+  ObservationKind,
+  pcSampleInterval,
+  pcSampleMask,
+} from "@benchtop-riscv/core";
 import { describe, expect, it } from "vitest";
 import { ObservationRecorder } from "./recorder.js";
 
@@ -111,4 +116,51 @@ describe("ObservationRecorder", () => {
       ],
     });
   });
+});
+
+it("bounds the sample group independently and preserves the weight of long waits", () => {
+  const recorder = new ObservationRecorder(2);
+  expect(recorder.observer.onPcSample).toBeUndefined();
+  expect(recorder.observer.onWaitingSamples).toBeUndefined();
+  recorder.setMask(defaultObservationMask | pcSampleMask);
+  const { onPcSample, onWaitingSamples, onSatpWrite } = recorder.observer;
+  const { PcSample } = ObservationKind;
+  const epoch = 2n ** 52n;
+  const count = 2 ** 38 + 17;
+  onPcSample!(epoch, 0, 1, 0xc000_0004, true);
+  onPcSample!(epoch, 4096, 3, 0x8000_0004, false);
+  onSatpWrite!(epoch, 4097, 1, 0, 1);
+  onWaitingSamples!(epoch, 8192, count);
+  expect(recorder.drain(1)).toMatchObject({
+    nextSequence: 4n,
+    dropped: { [PcSample]: 1n },
+    entries: [
+      {
+        kind: PcSample,
+        sequence: 0n,
+        attempt: epoch,
+        waiting: false,
+        privilege: 1,
+        pc: 0xc000_0004,
+        paged: true,
+      },
+      { kind: "gap", firstSequence: 1n, lastSequence: 1n, dropped: { [PcSample]: 1n } },
+      { kind: SatpWrite, sequence: 2n },
+      { kind: PcSample, sequence: 3n, attempt: epoch + 8192n, waiting: true, count },
+    ],
+  });
+});
+
+it("keeps a catch-up burst of profile samples without increasing the limits for other groups", () => {
+  const recorder = new ObservationRecorder(undefined, defaultObservationMask | pcSampleMask);
+  const { onPcSample, onSatpWrite } = recorder.observer;
+  const count = Math.ceil(20_000_000 / pcSampleInterval);
+  for (let index = 0; index < count; index++) {
+    const attempt = index * pcSampleInterval;
+    onPcSample!(0n, attempt, 3, 0x8000_0004, false);
+    onSatpWrite!(0n, attempt, 1, 0, 1);
+  }
+  const batch = recorder.drain(1);
+  expect(batch.dropped).toEqual({ [SatpWrite]: BigInt(count - 256) });
+  expect(batch.entries.filter(({ kind }) => kind === ObservationKind.PcSample)).toHaveLength(count);
 });

@@ -1,14 +1,20 @@
-import { defaultObservationMask } from "@benchtop-riscv/core";
-import type { MachineState, MachineStatus, UiToMachineMessage } from "@benchtop-riscv/core";
+import { defaultObservationMask, ObservationKind, pcSampleMask } from "@benchtop-riscv/core";
+import type {
+  MachineState,
+  MachineStatus,
+  MachineToUiMessage,
+  UiToMachineMessage,
+} from "@benchtop-riscv/core";
 import { describe, expect, it, vi } from "vitest";
 import type { ClientEvent } from "./machine-client.js";
 import type { LinuxBoot } from "./linux-images.js";
-import { fetchLinuxImages } from "./linux-images.js";
+import { fetchLinuxImages, fetchLinuxSymbols } from "./linux-images.js";
 import { formatHex } from "./format.js";
+import { parseGuestSymbols } from "./observation/guest-symbols.js";
 import { ObservationHistory } from "./observation/history.js";
 import { controlsFor, describeStatus, registerRows, Workbench } from "./workbench.js";
 
-vi.mock("./linux-images.js", () => ({ fetchLinuxImages: vi.fn() }));
+vi.mock("./linux-images.js", () => ({ fetchLinuxImages: vi.fn(), fetchLinuxSymbols: vi.fn() }));
 
 function state(overrides: Partial<MachineState> = {}): MachineState {
   return {
@@ -33,6 +39,9 @@ function setup() {
     getObservation: () => observation.snapshot(),
     getSbiLog: () => observation.sbiSnapshot(),
     getSyscallLog: () => observation.syscallSnapshot(),
+    getProfileStatus: () => observation.profileStatus(),
+    getProfileTable: (symbols) => observation.profileTable(symbols),
+    clearProfile: () => observation.clearProfile(),
     allocateRequestId: () => ++lastRequestId,
     send,
     subscribe: (listener) => {
@@ -42,7 +51,10 @@ function setup() {
   });
   const disconnect = workbench.connect();
   const emit = (event: ClientEvent) => {
-    if (event.type === "state" && !observation.accept(event.observation, event.observationArming))
+    if (
+      event.type === "state" &&
+      !observation.accept(event.observation, event.observationArming, event.cpu?.board === "virt")
+    )
       return;
     receive(event);
   };
@@ -506,4 +518,96 @@ it("matches observation replies independently of workbench commands", () => {
   expect(workbench.getSnapshot().controls.step).toBe(false);
   snapshot({ status: "paused" }, stepRequest);
   expect(workbench.getSnapshot().controls.step).toBe(true);
+});
+
+it("clears a recording at its matching Worker reply and loads symbols only on opening the view", async () => {
+  const { workbench, emit, reply, requestId, send } = setup();
+  const directory = "/linux/test/";
+  const mask = defaultObservationMask | pcSampleMask;
+  const cpu: MachineState["cpu"] = {
+    board: "virt",
+    privilege: 3,
+    waiting: false,
+    attemptCount: 0n,
+    csrs: {
+      mstatus: 0,
+      mie: 0,
+      mip: 0,
+      mtvec: 0,
+      mepc: 0,
+      mcause: 0,
+      mtval: 0,
+      medeleg: 0,
+      mideleg: 0,
+      stvec: 0,
+      sepc: 0,
+      scause: 0,
+      stval: 0,
+      satp: 0,
+    },
+  };
+  const machineState = (
+    id: number | undefined,
+    generation: number,
+    sequence: bigint,
+    sample: boolean,
+    changedMask?: number,
+  ): MachineToUiMessage => ({
+    type: "state",
+    ...state({ cpu, status: generation === 0 ? "empty" : "running" }),
+    ...(id !== undefined ? { requestId: id } : {}),
+    observation: {
+      generation,
+      entries: sample
+        ? [
+            {
+              kind: ObservationKind.PcSample,
+              sequence,
+              attempt: sequence * 4096n,
+              waiting: false,
+              privilege: 3,
+              pc: 0x8000_0000,
+              paged: false,
+            },
+          ]
+        : [],
+      nextSequence: sample ? sequence + 1n : sequence,
+      dropped: {},
+    },
+    ...(changedMask === undefined
+      ? {}
+      : {
+          observationArming: { mask, changedMask, sequence: sample ? sequence + 1n : sequence },
+        }),
+  });
+  vi.mocked(fetchLinuxImages).mockResolvedValueOnce(boot);
+  const symbols = parseGuestSymbols("00000000 4 firmware_entry\n");
+  vi.mocked(fetchLinuxSymbols).mockResolvedValueOnce({ firmware: symbols, kernel: symbols });
+  workbench.profileCommand("start");
+  expect(send).toHaveBeenLastCalledWith({
+    type: "setObservationMask",
+    requestId: requestId(),
+    mask,
+  });
+  emit(machineState(requestId(), 0, 0n, false, pcSampleMask));
+  await workbench.bootLinux(directory);
+  reply();
+  emit(machineState(requestId(), 1, 0n, true));
+  expect(workbench.getSnapshot().profile).toMatchObject({ recording: true, total: 1n });
+  expect(fetchLinuxSymbols).not.toHaveBeenCalled();
+  workbench.showKernelProfile(true, directory);
+  await vi.waitFor(() =>
+    expect(workbench.getSnapshot().profile.table?.[0]?.rows[0]?.name).toBe("firmware_entry"),
+  );
+  expect(fetchLinuxSymbols).toHaveBeenCalledExactlyOnceWith(directory, expect.any(AbortSignal));
+
+  workbench.profileCommand("clear");
+  const clear = requestId();
+  expect(send).toHaveBeenLastCalledWith({ type: "setObservationMask", requestId: clear, mask });
+  emit(machineState(undefined, 1, 1n, true));
+  expect(workbench.getSnapshot().profile.total).toBe(2n);
+  emit(machineState(clear, 1, 2n, true, 0));
+  expect(workbench.getSnapshot().profile).toMatchObject({ recording: true, total: 0n });
+  emit(machineState(undefined, 1, 3n, true));
+  expect(workbench.getSnapshot().profile.total).toBe(1n);
 });

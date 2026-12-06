@@ -10,6 +10,7 @@ Until 1.0.0, any release may break compatibility.
 
 ### Added
 
+- Inspector kernel profile with sampled OpenSBI and Linux functions, user and idle shares, and controls to record from boot.
 - The bundled Linux guest includes function symbol tables for the kernel and OpenSBI.
 - Inspector system call log with Linux RV32 call names, captured paths and bytes from writes and vectored writes, results and errno names, virtual time, and trap drop counts.
 - Inspector SBI call log with firmware function names, decoded arguments and results, virtual timestamps, and drop counts.

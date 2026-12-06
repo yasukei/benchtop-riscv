@@ -1,4 +1,9 @@
-import { BusError, MachineInterrupt, SupervisorInterrupt } from "@benchtop-riscv/core";
+import {
+  BusError,
+  MachineInterrupt,
+  pcSampleInterval,
+  SupervisorInterrupt,
+} from "@benchtop-riscv/core";
 import type {
   AccessSize,
   Bus,
@@ -30,6 +35,7 @@ import { accessFaultCause, pageSize, translateSv32 } from "./sv32.js";
 import type { MemoryAccess } from "./sv32.js";
 
 const budgetStop: StopReason = { kind: "budget" };
+// Each epoch contains a whole number of profile intervals, so the grid also starts at offset zero.
 const attemptEpochSize = 2 ** 52;
 const machineTrapStatusMask = mstatusMie | mstatusMpie | mstatusMpp;
 const supervisorTrapStatusMask = mstatusSie | mstatusSpie | mstatusSpp;
@@ -99,6 +105,8 @@ export class Hart {
   private attemptOffset = 0;
   private nextDeadlineOffset = attemptEpochSize;
   private nextInterruptCheck = attemptEpochSize;
+  private nextSampleOffset = Infinity;
+  private nextBoundaryCheck = attemptEpochSize;
 
   constructor(
     private readonly bus: Bus,
@@ -134,6 +142,14 @@ export class Hart {
   /** Replace the observer, or disconnect it with undefined. Reset keeps this connection. */
   connectObserver(observer: HartObserver | undefined): void {
     this.observer = observer;
+  }
+
+  /** Arm the passive sampler on the current attempt grid, or remove its threshold. */
+  setPcSampling(enabled: boolean): void {
+    this.nextSampleOffset = enabled
+      ? Math.ceil(this.attemptOffset / pcSampleInterval) * pcSampleInterval
+      : Infinity;
+    this.updateBoundaryCheck();
   }
 
   get privilege(): Privilege {
@@ -177,6 +193,7 @@ export class Hart {
     this.waitingForInterrupt = false;
     this.attemptEpoch = 0n;
     this.attemptOffset = 0;
+    if (this.nextSampleOffset !== Infinity) this.nextSampleOffset = 0;
     for (const source of this.interruptSources) {
       source.pending = 0;
       source.deadline = undefined;
@@ -195,6 +212,7 @@ export class Hart {
         const skipped = Math.min(remaining, this.nextInterruptCheck - this.attemptOffset);
         this.x[0] = 0;
         this.pc >>>= 0;
+        this.sampleWaitingRange(this.attemptOffset + skipped);
         this.attemptOffset += skipped;
         this.csrs.countWaitingAttempts(skipped);
         remaining -= skipped;
@@ -211,7 +229,7 @@ export class Hart {
     this.x[0] = 0;
     this.pc >>>= 0;
     if (
-      (this.attemptOffset >= this.nextInterruptCheck && this.checkInterrupts()) ||
+      (this.attemptOffset >= this.nextBoundaryCheck && this.checkBoundary()) ||
       this.waitingForInterrupt
     ) {
       this.countAttempt();
@@ -333,13 +351,48 @@ export class Hart {
       ? this.locallyEnabledInterrupts()
       : this.pendingInterrupts();
     this.nextInterruptCheck = pending !== 0 ? 0 : this.nextDeadlineOffset;
+    this.updateBoundaryCheck();
   }
 
-  private checkInterrupts(): boolean {
+  private updateBoundaryCheck(): void {
+    this.nextBoundaryCheck = Math.min(this.nextInterruptCheck, this.nextSampleOffset);
+  }
+
+  private sampleWaitingRange(end: number): void {
+    const first = this.nextSampleOffset;
+    if (first >= end) return;
+    const count = Math.ceil((end - first) / pcSampleInterval);
+    this.nextSampleOffset = first + count * pcSampleInterval;
+    this.updateBoundaryCheck();
+    try {
+      this.observer?.onWaitingSamples?.(this.attemptEpoch, first, count);
+    } catch {
+      // The guest still advances through the wait.
+    }
+  }
+
+  private sampleRunningBoundary(): void {
+    this.nextSampleOffset += pcSampleInterval;
+    this.updateBoundaryCheck();
+    try {
+      this.observer?.onPcSample?.(
+        this.attemptEpoch,
+        this.attemptOffset,
+        this.currentPrivilege,
+        this.pc,
+        this.csrs.satp >>> 31 !== 0,
+      );
+    } catch {
+      // Continue to interrupt delivery or fetch on this attempt.
+    }
+  }
+
+  private checkBoundary(): boolean {
     if (this.attemptOffset >= this.nextDeadlineOffset) {
       if (this.attemptOffset === attemptEpochSize) {
         this.attemptEpoch += BigInt(attemptEpochSize);
         this.attemptOffset = 0;
+        this.nextSampleOffset -= attemptEpochSize;
       }
       const now = this.getAttemptCount();
       try {
@@ -366,6 +419,10 @@ export class Hart {
       } catch {
         // Continue to interrupt delivery or fetch on this attempt.
       }
+    }
+    if (this.attemptOffset >= this.nextSampleOffset) {
+      if (this.waitingForInterrupt) this.sampleWaitingRange(this.attemptOffset + 1);
+      else this.sampleRunningBoundary();
     }
     const pending = this.pendingInterrupts();
     if (pending !== 0) {
