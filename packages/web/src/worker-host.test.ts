@@ -149,6 +149,23 @@ describe("createWorkerHost", () => {
       pc: base,
       x: Array(32).fill(0),
       instret: 0,
+      devices: {
+        board: "test",
+        attemptCount: 0n,
+        regions: [
+          { device: "ram", base, size: 16 * 1024 * 1024 },
+          { device: ObservedDevice.Clint, base: 0x0200_0000, size: 0x1_0000 },
+        ],
+        clint: {
+          attemptsPerTick: 10n,
+          tickStartAttempt: 0n,
+          mtime: 0n,
+          mtimecmp: 0xffff_ffff_ffff_ffffn,
+          msip: 0,
+          msipAsserted: false,
+          mtip: false,
+        },
+      },
       cpu: {
         board: "test",
         privilege: 3,
@@ -476,6 +493,7 @@ describe("createWorkerHost", () => {
       x: Array(32).fill(0),
       instret: 0,
       cpu: undefined,
+      devices: undefined,
       instruction: undefined,
       stopReason: undefined,
     });
@@ -1375,6 +1393,35 @@ describe("Worker observation", () => {
     expect(state().observation.entries).toMatchObject([
       { kind: ObservationKind.TrapEntry, sequence: 0n },
     ]);
+  });
+
+  it("reports the current timer even when MMIO is disarmed and replaces it on reset", () => {
+    const { host, load, state } = setup();
+    load(
+      makeElf({
+        words: [
+          0x0200_40b7, // lui x1, 0x02004
+          0x0000_a223, // sw x0, 4(x1): mtimecmp high
+          0x0050_0113, // li x2, 5
+          0x0020_a023, // sw x2, 0(x1): mtimecmp low
+          loop,
+        ],
+      }),
+    );
+    host.handle({ type: "step", requestId: 2, count: 63 });
+    expect(state().devices).toMatchObject({
+      board: "test",
+      attemptCount: 63n,
+      clint: { mtime: 6n, mtimecmp: 5n, mtip: true, tickStartAttempt: 60n },
+    });
+    expect(state().observation.entries).not.toContainEqual(
+      expect.objectContaining({ kind: ObservationKind.MmioAccess }),
+    );
+    host.handle({ type: "reset", requestId: 3 });
+    expect(state().devices).toMatchObject({
+      attemptCount: 0n,
+      clint: { mtime: 0n, mtimecmp: 0xffff_ffff_ffff_ffffn, mtip: false },
+    });
   });
 
   it("batches device transitions by default and keeps opt-in MMIO armed across reset", () => {

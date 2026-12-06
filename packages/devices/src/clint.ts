@@ -1,5 +1,11 @@
 import { BusError, MachineInterrupt, ObservedDevice } from "@benchtop-riscv/core";
-import type { AccessSize, Device, InterruptSource, TimeSource } from "@benchtop-riscv/core";
+import type {
+  AccessSize,
+  ClintSnapshot,
+  Device,
+  InterruptSource,
+  TimeSource,
+} from "@benchtop-riscv/core";
 
 import type { DeviceObservation } from "./device-observation.js";
 
@@ -19,13 +25,7 @@ export const clintRegisterNames: Readonly<Partial<Record<number, string>>> = {
   [mtimeHigh]: "mtime high",
 };
 
-export interface ClintSnapshot {
-  readonly mtime: bigint;
-  readonly mtimecmp: bigint;
-  readonly msip: number;
-  readonly msipAsserted: boolean;
-  readonly mtip: boolean;
-}
+export type { ClintSnapshot } from "@benchtop-riscv/core";
 
 function replaceWord(original: bigint, value: number, shift: bigint): bigint {
   return (original & ~(wordMask << shift)) | (BigInt(value >>> 0) << shift);
@@ -69,6 +69,8 @@ export class Clint implements Device, TimeSource {
       msip: this.msip,
       msipAsserted: this.msip !== 0,
       mtip: this.mtip,
+      attemptsPerTick: this.attemptsPerTick,
+      tickStartAttempt: this.tickStart(attempt),
     };
   }
 
@@ -104,8 +106,11 @@ export class Clint implements Device, TimeSource {
     }
     // When pending, the next change is the unsigned counter wrapping back to zero.
     const ticksUntilChange = (pending ? timeModulus : this.mtimecmp) - time;
-    const tickStart = now - ((now - this.anchorAttempt) % this.attemptsPerTick);
-    this.interrupt.setDeadline(tickStart + ticksUntilChange * this.attemptsPerTick);
+    this.interrupt.setDeadline(this.tickStart(now) + ticksUntilChange * this.attemptsPerTick);
+  }
+
+  private tickStart(attempt: bigint): bigint {
+    return attempt - ((attempt - this.anchorAttempt) % this.attemptsPerTick);
   }
 
   load(offset: number, size: AccessSize): number {

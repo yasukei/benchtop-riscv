@@ -1,6 +1,7 @@
 // Messages between the UI thread and the machine Worker (ADR 0004). Every message is plain,
 // structured-cloneable data. Image buffers are transferred to the Worker.
 
+import type { DeviceSnapshot } from "./device-state.js";
 import type { ObservationArming, ObservationBatch, Privilege } from "./observation.js";
 import type { StopReason } from "./stop-reason.js";
 
@@ -43,6 +44,7 @@ export interface MachineState {
   x: number[];
   instret: number;
   cpu: CpuSnapshot | undefined;
+  devices: DeviceSnapshot | undefined;
   instruction: number | undefined;
   stopReason: StopReason | undefined;
 }

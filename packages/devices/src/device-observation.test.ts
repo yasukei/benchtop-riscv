@@ -64,6 +64,8 @@ it("records CLINT accesses before the MSIP and MTIP transitions they cause", () 
     msip: 1,
     msipAsserted: true,
     mtip: true,
+    attemptsPerTick: 10n,
+    tickStartAttempt: 20n,
   });
   expect(clint.inspect()).toEqual(clint.inspect());
   expect(interrupt.setDeadline).toHaveBeenCalledTimes(deadlineCalls);
@@ -79,6 +81,8 @@ it("records CLINT accesses before the MSIP and MTIP transitions they cause", () 
     msip: 0,
     msipAsserted: false,
     mtip: false,
+    attemptsPerTick: 10n,
+    tickStartAttempt: 20n,
   });
   expect(events).toEqual([
     [7n, device, 0, 4, 0xffff_ffff, true],
@@ -162,6 +166,7 @@ it("records the actual UART RBR and IIR values without consuming either during i
   expect(uart.inspect()).toEqual({
     asserted: false,
     ier: 0,
+    lcr: 0,
     receivePending: true,
     transmitPending: false,
   });
@@ -171,6 +176,7 @@ it("records the actual UART RBR and IIR values without consuming either during i
   expect(uart.inspect()).toEqual({
     asserted: true,
     ier: 3,
+    lcr: 0,
     receivePending: true,
     transmitPending: true,
   });
@@ -179,6 +185,7 @@ it("records the actual UART RBR and IIR values without consuming either during i
   expect(uart.inspect()).toEqual({
     asserted: true,
     ier: 3,
+    lcr: 0,
     receivePending: false,
     transmitPending: true,
   });
@@ -190,6 +197,7 @@ it("records the actual UART RBR and IIR values without consuming either during i
   expect(uart.inspect()).toEqual({
     asserted: false,
     ier: 0,
+    lcr: 0,
     receivePending: false,
     transmitPending: false,
   });

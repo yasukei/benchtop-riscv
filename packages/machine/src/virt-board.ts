@@ -1,6 +1,11 @@
-import type { MachineObserver, StopReason } from "@benchtop-riscv/core";
+import { ObservedDevice } from "@benchtop-riscv/core";
+import type {
+  DeviceRegion,
+  MachineObserver,
+  StopReason,
+  VirtDeviceSnapshot,
+} from "@benchtop-riscv/core";
 import { Clint, DeviceObservation, PhysicalBus, Plic, Ram, Uart } from "@benchtop-riscv/devices";
-import type { ClintSnapshot, PlicSnapshot, UartSnapshot } from "@benchtop-riscv/devices";
 import { parseElf } from "@benchtop-riscv/elf";
 import { Hart } from "@benchtop-riscv/riscv";
 import { createVirtDtb } from "./virt-dtb.js";
@@ -34,12 +39,7 @@ export interface VirtBootImages {
   readonly bootargs: string;
 }
 
-export interface VirtDeviceSnapshot {
-  readonly attemptCount: bigint;
-  readonly clint: ClintSnapshot;
-  readonly plic: PlicSnapshot;
-  readonly uart: UartSnapshot;
-}
+export type { VirtDeviceSnapshot } from "@benchtop-riscv/core";
 
 export interface VirtBoard {
   readonly hart: Hart;
@@ -169,6 +169,7 @@ class VirtBoardImpl implements VirtBoard {
   private readonly clint: Clint;
   private readonly plic: Plic;
   private readonly uart: Uart;
+  private readonly regions: readonly DeviceRegion[];
   private readonly dtbGrowthMargin: number;
   private bootImage: BootImage | undefined;
   private transmitting = false;
@@ -215,6 +216,12 @@ class VirtBoardImpl implements VirtBoard {
     bus.map(this.plic.base, this.plic);
     bus.map(this.uart.base, this.uart);
     this.hart.connectTimeSource(this.clint);
+    this.regions = [
+      { device: "ram", base: this.ram.base, size: this.ram.size },
+      { device: ObservedDevice.Clint, base: this.clint.base, size: this.clint.size },
+      { device: ObservedDevice.Plic, base: this.plic.base, size: this.plic.size },
+      { device: ObservedDevice.Uart, base: this.uart.base, size: this.uart.size },
+    ];
   }
 
   get attemptCount(): bigint {
@@ -259,7 +266,10 @@ class VirtBoardImpl implements VirtBoard {
   inspectDevices(): VirtDeviceSnapshot {
     const attemptCount = this.attemptCount;
     return {
+      board: "virt",
       attemptCount,
+      regions: this.regions,
+      uartInterruptSource,
       clint: this.clint.inspect(attemptCount),
       plic: this.plic.inspect(),
       uart: this.uart.inspect(),

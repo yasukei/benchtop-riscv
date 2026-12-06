@@ -74,6 +74,7 @@ describe("MachineClient", () => {
         x: Array(32).fill(0),
         instret: 1,
         cpu: undefined,
+        devices: undefined,
         instruction: undefined,
         stopReason: { kind: "budget" },
       },
@@ -180,6 +181,7 @@ it("collects events without subscribers and clears them only on a new machine ge
     x: Array<number>(32).fill(0),
     instret: 1,
     cpu: undefined,
+    devices: undefined,
     instruction: undefined,
     stopReason: { kind: "budget" },
   } as const;

@@ -127,6 +127,7 @@ export function App({ client }: { client: MachineClient }) {
           getSbiLog={workbench.getSbiLog}
           getSyscallLog={workbench.getSyscallLog}
           rate={view.virtualAttemptsPerSecond}
+          devices={{ view: view.devices, onToggle: (open) => workbench.showDevices(open) }}
           profile={{
             view: view.profile,
             onCommand: (command) => workbench.profileCommand(command),

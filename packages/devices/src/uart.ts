@@ -1,5 +1,5 @@
 import { BusError, ObservedDevice, plicSourceLine } from "@benchtop-riscv/core";
-import type { AccessSize, Device, LevelInterruptLine } from "@benchtop-riscv/core";
+import type { AccessSize, Device, LevelInterruptLine, UartSnapshot } from "@benchtop-riscv/core";
 
 import type { DeviceObservation } from "./device-observation.js";
 
@@ -37,13 +37,7 @@ export const uartRegisterNames: Readonly<Partial<Record<number, UartRegisterName
   7: { read: "SCR", write: "SCR" },
 };
 
-export interface UartSnapshot {
-  readonly asserted: boolean;
-  readonly ier: number;
-  /** Whether a later RBR read can consume a byte, regardless of IER. */
-  readonly receivePending: boolean;
-  readonly transmitPending: boolean;
-}
+export type { UartSnapshot } from "@benchtop-riscv/core";
 
 /** Byte-wide ns16550a with synchronous host transmit and a bounded receive FIFO. */
 export class Uart implements Device {
@@ -90,6 +84,7 @@ export class Uart implements Device {
     return {
       asserted: this.asserted,
       ier: this.ier,
+      lcr: this.lcr,
       receivePending: this.receiveCount > 0,
       transmitPending: this.transmitPending,
     };

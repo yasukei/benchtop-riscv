@@ -4,7 +4,13 @@ import {
   ObservedDevice,
   SupervisorInterrupt,
 } from "@benchtop-riscv/core";
-import type { AccessSize, Device, InterruptSource, LevelInterruptLine } from "@benchtop-riscv/core";
+import type {
+  AccessSize,
+  Device,
+  InterruptSource,
+  LevelInterruptLine,
+  PlicSnapshot,
+} from "@benchtop-riscv/core";
 
 import type { DeviceObservation } from "./device-observation.js";
 
@@ -17,6 +23,7 @@ const enableBase = 0x002000;
 const enableStride = 0x80;
 const machineContext = 0x200000;
 const supervisorContext = 0x201000;
+export const plicSupervisorClaimComplete = supervisorContext + 4;
 
 export const plicRegisterNames: Readonly<Partial<Record<number, string>>> = (() => {
   const names: Record<number, string> = {};
@@ -29,28 +36,11 @@ export const plicRegisterNames: Readonly<Partial<Record<number, string>>> = (() 
   names[machineContext] = "threshold[M]";
   names[machineContext + 4] = "claim/complete[M]";
   names[supervisorContext] = "threshold[S]";
-  names[supervisorContext + 4] = "claim/complete[S]";
+  names[plicSupervisorClaimComplete] = "claim/complete[S]";
   return names;
 })();
 
-interface PlicContextSnapshot {
-  /** Packed enable bits. Word n covers source IDs 32n through 32n + 31. */
-  readonly enable: readonly number[];
-  readonly threshold: number;
-}
-
-export interface PlicSnapshot {
-  readonly sources: readonly {
-    readonly id: number;
-    readonly pending: boolean;
-    readonly priority: number;
-  }[];
-  readonly claimedSources: readonly number[];
-  readonly machine: PlicContextSnapshot;
-  readonly supervisor: PlicContextSnapshot;
-  readonly meip: boolean;
-  readonly seip: boolean;
-}
+export type { PlicSnapshot } from "@benchtop-riscv/core";
 
 /** SiFive-layout PLIC with machine and supervisor contexts for hart 0. */
 export class Plic implements Device {
@@ -168,7 +158,7 @@ export class Plic implements Device {
         this.thresholds[1] = value & priorityMask;
         break;
       case machineContext + 4:
-      case supervisorContext + 4:
+      case plicSupervisorClaimComplete:
         this.complete(value);
         break;
       default: {

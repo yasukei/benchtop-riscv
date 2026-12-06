@@ -1,6 +1,11 @@
-import type { MachineObserver, StopReason } from "@benchtop-riscv/core";
+import { ObservedDevice } from "@benchtop-riscv/core";
+import type {
+  DeviceRegion,
+  MachineObserver,
+  StopReason,
+  TestDeviceSnapshot,
+} from "@benchtop-riscv/core";
 import { Clint, DeviceObservation, Htif, PhysicalBus, Ram } from "@benchtop-riscv/devices";
-import type { ClintSnapshot } from "@benchtop-riscv/devices";
 import { findSymbol } from "@benchtop-riscv/elf";
 import type { ElfFile } from "@benchtop-riscv/elf";
 import { Hart } from "@benchtop-riscv/riscv";
@@ -25,10 +30,7 @@ export class LoadError extends Error {
   }
 }
 
-export interface TestDeviceSnapshot {
-  readonly attemptCount: bigint;
-  readonly clint: ClintSnapshot;
-}
+export type { TestDeviceSnapshot } from "@benchtop-riscv/core";
 
 export interface TestBoard {
   readonly hart: Hart;
@@ -45,6 +47,8 @@ class TestBoardImpl implements TestBoard {
   private readonly ram: Ram;
   private readonly clint: Clint;
   private htif: Htif | undefined;
+  private readonly mappedRegions: readonly DeviceRegion[];
+  private htifRegions: readonly DeviceRegion[] = [];
 
   constructor(ramSize: number, observer: MachineObserver | undefined) {
     this.ram = new Ram(ramBase, ramSize);
@@ -59,6 +63,10 @@ class TestBoardImpl implements TestBoard {
     this.clint = new Clint(clintBase, attemptsPerTick, interrupt, observation);
     bus.map(clintBase, this.clint);
     this.hart.connectTimeSource(this.clint);
+    this.mappedRegions = [
+      { device: "ram", base: this.ram.base, size: this.ram.size },
+      { device: ObservedDevice.Clint, base: this.clint.base, size: this.clint.size },
+    ];
   }
 
   load(elf: ElfFile): void {
@@ -110,11 +118,26 @@ class TestBoardImpl implements TestBoard {
     this.hart.reset(elf.entry);
     this.clint.reset();
     this.htif = htif;
+    const htifRegions: DeviceRegion[] = [];
+    if (htif) {
+      htifRegions.push({ device: "htif", base: htif.tohost, size: 8, register: "tohost" });
+      const { fromhost } = htif;
+      // The loader accepts a reserved fromhost symbol even if the word lies outside RAM.
+      if (fromhost !== undefined && fromhost >= ramBase && fromhost + 8 <= ramEnd) {
+        htifRegions.push({ device: "htif", base: fromhost, size: 8, register: "fromhost" });
+      }
+    }
+    this.htifRegions = htifRegions;
   }
 
   inspectDevices(): TestDeviceSnapshot {
     const attemptCount = this.hart.getAttemptCount();
-    return { attemptCount, clint: this.clint.inspect(attemptCount) };
+    return {
+      board: "test",
+      attemptCount,
+      regions: [...this.mappedRegions, ...this.htifRegions],
+      clint: this.clint.inspect(attemptCount),
+    };
   }
 
   readWord(address: number): number | undefined {

@@ -18,6 +18,7 @@ function makeElf(
     entry?: number;
     htif?: boolean;
     tohost?: number;
+    fromhost?: number;
     vaddr?: number;
   } = {},
 ): ElfFile {
@@ -72,7 +73,7 @@ function makeElf(
     u32(404, options.tohost ?? base + 0x100);
     u32(408, 8);
     u32(416, 8);
-    u32(420, base + 0x108);
+    u32(420, options.fromhost ?? base + 0x108);
     u32(424, 8);
   }
   return parseElf(bytes);
@@ -365,4 +366,21 @@ it("observes the ELF board's CLINT and snapshots it at the board's current attem
     attemptCount: 0n,
     clint: { mtime: 0n, mtimecmp: 0xffff_ffff_ffff_ffffn, mtip: false },
   });
+});
+
+it("describes HTIF words that fit in RAM and removes them on ELF replacement", () => {
+  const board = createTestBoard({ ramSize: 512 });
+  const htifRegions = () =>
+    board.inspectDevices().regions.filter(({ device }) => device === "htif");
+  board.load(makeElf({ htif: true }));
+  expect(htifRegions()).toEqual([
+    { device: "htif", base: base + 0x100, size: 8, register: "tohost" },
+    { device: "htif", base: base + 0x108, size: 8, register: "fromhost" },
+  ]);
+  board.load(makeElf({ htif: true, fromhost: 0xffff_ffff }));
+  expect(htifRegions()).toEqual([
+    { device: "htif", base: base + 0x100, size: 8, register: "tohost" },
+  ]);
+  board.load(makeElf());
+  expect(htifRegions()).toEqual([]);
 });
