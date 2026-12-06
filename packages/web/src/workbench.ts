@@ -16,6 +16,7 @@ import { csrExplanations, decodeCsr, describeCpu } from "./observation/cpu-state
 import type { ProfileSymbols } from "./observation/kernel-profile.js";
 import type { SbiLogSnapshot } from "./observation/sbi-log.js";
 import type { SyscallLogSnapshot } from "./observation/syscall-log.js";
+import { uartReceiveMask } from "./observation/uart-receive.js";
 
 export type Command = "run" | "pause" | "step" | "reset";
 
@@ -144,6 +145,8 @@ export class Workbench {
   private loadError = "";
   private bootError = "";
   private bootRequest: AbortController | undefined;
+  private devicesOpen = false;
+  private maskRequest: { id: number; mask: number } | undefined;
   private profileRequest: { id: number; command: ProfileCommand } | undefined;
   private profileDirectory: string | undefined;
   private profileDownload: AbortController | undefined;
@@ -165,6 +168,7 @@ export class Workbench {
       | "getObservation"
       | "getSbiLog"
       | "getSyscallLog"
+      | "getDeviceView"
       | "getProfileStatus"
       | "getProfileTable"
       | "clearProfile"
@@ -187,6 +191,7 @@ export class Workbench {
     this.client.send({ type: "hello" });
     return () => {
       this.active = false;
+      this.maskRequest = undefined;
       this.profileRequest = undefined;
       if (this.bootRequest) {
         this.bootRequest.abort();
@@ -252,15 +257,31 @@ export class Workbench {
 
   getSyscallLog = (): SyscallLogSnapshot => this.client.getSyscallLog();
 
+  showDevices(open: boolean): void {
+    this.devicesOpen = open;
+    if (open) this.armDevices();
+    this.publish();
+  }
+
+  private armDevices(): void {
+    const mask = this.observationMask();
+    const nextMask = mask | uartReceiveMask;
+    if (nextMask !== mask) this.setObservationMask(nextMask);
+  }
+
+  private observationMask(): number {
+    return this.maskRequest?.mask ?? this.client.getProfileStatus().mask;
+  }
+
   profileCommand(command: ProfileCommand): void {
     if (this.connection.state !== "ready" || this.profileRequest) return;
-    const { mask } = this.client.getProfileStatus();
+    const mask = this.observationMask();
     const nextMask =
       command === "start" ? mask | pcSampleMask : command === "stop" ? mask & ~pcSampleMask : mask;
     const id = this.client.allocateRequestId();
     this.profileRequest = { id, command };
     this.publish();
-    this.client.send({ type: "setObservationMask", requestId: id, mask: nextMask });
+    this.sendMask(id, nextMask);
   }
 
   showKernelProfile(open: boolean, directory: string): void {
@@ -303,8 +324,14 @@ export class Workbench {
   setObservationMask(mask: number): number | undefined {
     if (this.connection.state !== "ready") return;
     const requestId = this.client.allocateRequestId();
-    this.client.send({ type: "setObservationMask", requestId, mask });
+    this.sendMask(requestId, mask);
     return requestId;
+  }
+
+  private sendMask(id: number, mask: number): void {
+    // Profile and device commands can overlap before the Worker acknowledges either.
+    this.maskRequest = { id, mask };
+    this.client.send({ type: "setObservationMask", requestId: id, mask });
   }
 
   command(command: Command): void {
@@ -338,9 +365,11 @@ export class Workbench {
         if (this.linuxProgress()) this.bootError = "The machine Worker disconnected";
         this.bootRequest?.abort();
         this.profileRequest = undefined;
+        this.maskRequest = undefined;
         this.pending = undefined;
         break;
       case "ready":
+        if (this.devicesOpen) this.armDevices();
         break;
       case "consoleOutput":
         if (this.program?.kind === "linux") this.guestConsole.write(event.bytes);
@@ -350,6 +379,9 @@ export class Workbench {
   }
 
   private receiveState(state: StateMessage): void {
+    if (this.maskRequest?.id === state.requestId && state.observationArming) {
+      this.maskRequest = undefined;
+    }
     const profileRequest = this.profileRequest;
     if (profileRequest && profileRequest.id === state.requestId && state.observationArming) {
       // The client has already consumed samples before this Worker command boundary.
@@ -432,6 +464,7 @@ export class Workbench {
       ),
       registers: registerRows(state, this.previous),
       cpu: cpuStateView(state?.cpu),
+      devices: this.devicesOpen ? this.client.getDeviceView() : undefined,
       observationGeneration: state?.observation.generation ?? 0,
       virtualAttemptsPerSecond: state?.cpu?.virtualAttemptsPerSecond,
       instruction:

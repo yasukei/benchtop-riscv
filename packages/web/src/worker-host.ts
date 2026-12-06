@@ -111,6 +111,7 @@ export function createWorkerHost(
       x: hart ? Array.from(hart.x) : Array<number>(32).fill(0),
       instret: hart?.instret ?? 0,
       cpu,
+      devices: board?.inspectDevices(),
       instruction: board ? inspectInstruction(board) : undefined,
       stopReason,
       observation: recorder.drain(generation),

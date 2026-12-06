@@ -1,3 +1,5 @@
+import { DevicesAndInterrupts } from "./DevicesAndInterrupts.js";
+import type { DevicesAndInterruptsProps } from "./DevicesAndInterrupts.js";
 import { KernelProfile } from "./KernelProfile.js";
 import type { KernelProfileProps } from "./KernelProfile.js";
 import { SbiLog } from "./SbiLog.js";
@@ -16,7 +18,12 @@ export function Inspector({
   rate,
   getObservation,
   profile,
-}: { cpu: ReturnType<typeof cpuStateView>; profile: KernelProfileProps } & TrapTimelineProps &
+  devices,
+}: {
+  cpu: ReturnType<typeof cpuStateView>;
+  profile: KernelProfileProps;
+  devices: DevicesAndInterruptsProps;
+} & TrapTimelineProps &
   SbiLogProps &
   SyscallLogProps) {
   return (
@@ -28,6 +35,7 @@ export function Inspector({
         <SyscallLog generation={generation} rate={rate} getSyscallLog={getSyscallLog} />
       )}
       <KernelProfile {...profile} />
+      <DevicesAndInterrupts {...devices} />
       <details open>
         <summary>CPU state</summary>
         {cpu ? (

@@ -19,6 +19,7 @@ describe("nextConnection", () => {
       x: Array(32).fill(0),
       instret: 0,
       cpu: undefined,
+      devices: undefined,
       instruction: undefined,
       stopReason: undefined,
     },

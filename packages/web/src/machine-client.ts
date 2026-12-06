@@ -27,6 +27,7 @@ export class MachineClient {
         message.observation,
         message.observationArming,
         message.cpu?.board === "virt",
+        message.devices,
       )
     ) {
       this.emit(message);
@@ -59,6 +60,10 @@ export class MachineClient {
 
   getSyscallLog(): SyscallLogSnapshot {
     return this.observation.syscallSnapshot();
+  }
+
+  getDeviceView() {
+    return this.observation.deviceView();
   }
 
   getProfileStatus() {

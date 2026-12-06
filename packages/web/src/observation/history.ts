@@ -1,10 +1,12 @@
 import { defaultObservationMask, ObservationKind, observationKinds } from "@benchtop-riscv/core";
 import type {
+  DeviceSnapshot,
   ObservationArming,
   ObservationBatch,
   ObservationDropCounts,
   ObservationEvent,
 } from "@benchtop-riscv/core";
+import { DeviceInspector } from "./device-inspector.js";
 import { KernelProfile } from "./kernel-profile.js";
 import type { ProfileSymbols } from "./kernel-profile.js";
 import { retentionGroup, retentionGroupCount } from "./retention.js";
@@ -52,6 +54,7 @@ export class ObservationHistory {
   private readonly sbiCalls = new SbiCallLog();
   private readonly syscalls = new SyscallLog();
   private readonly profile = new KernelProfile();
+  private devices = new DeviceInspector();
   private generation = 0;
   private mask = defaultObservationMask;
   private nextSequence = 0n;
@@ -85,6 +88,10 @@ export class ObservationHistory {
     return this.syscalls.snapshot();
   }
 
+  deviceView() {
+    return this.devices.view(this.mask);
+  }
+
   profileStatus() {
     return { mask: this.mask, ...this.profile.status() };
   }
@@ -98,7 +105,12 @@ export class ObservationHistory {
   }
 
   /** Returns false for stale state messages. Messages from one Worker arrive in order. */
-  accept(batch: ObservationBatch, arming?: ObservationArming, linuxGuest = false): boolean {
+  accept(
+    batch: ObservationBatch,
+    arming?: ObservationArming,
+    linuxGuest = false,
+    devices?: DeviceSnapshot,
+  ): boolean {
     if (batch.generation < this.generation) return false;
     if (batch.generation > this.generation) {
       this.generation = batch.generation;
@@ -107,6 +119,7 @@ export class ObservationHistory {
       this.dropped = {};
       this.lengths.fill(0);
       this.profile.clear();
+      this.devices = new DeviceInspector();
     }
     const first = batch.entries[0];
     const start = first?.kind === "gap" ? first.firstSequence : first?.sequence;
@@ -138,6 +151,8 @@ export class ObservationHistory {
     addDrops(this.dropped, batch.dropped);
     if (linuxGuest) this.profile.addDropped(batch.dropped[ObservationKind.PcSample] ?? 0n);
     this.nextSequence = batch.nextSequence;
+
+    this.devices.accept(batch, this.mask, arming, devices);
 
     if (arming) {
       this.mask = arming.mask;

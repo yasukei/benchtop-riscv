@@ -9,6 +9,7 @@ import { createVirtBoard } from "@benchtop-riscv/machine";
 import { expect, it } from "vitest";
 import { bootImages } from "../../packages/machine/src/virt-board.test-support.js";
 import { encodeI, encodeS } from "../../packages/riscv/src/encoding.test-support.js";
+import { DeviceInspector } from "../../packages/web/src/observation/device-inspector.js";
 import { ObservationRecorder } from "../../packages/web/src/observation/recorder.js";
 
 const { InterruptLine, MmioAccess, TrapEntry } = ObservationKind;
@@ -61,6 +62,8 @@ it("records one UART byte through the PLIC and an S-mode handler in causal order
   board.hart.x[12] = 0x0c00_0000 + claimOffset;
   board.run(setup.length);
   recorder.clear();
+  const inspector = new DeviceInspector();
+  inspector.accept(recorder.drain(1), allObservationMask, undefined, board.inspectDevices());
 
   const attempt = BigInt(setup.length);
   expect(board.pushInput(Uint8Array.of(0xa5))).toBe(1);
@@ -82,7 +85,8 @@ it("records one UART byte through the PLIC and an S-mode handler in causal order
     plic: { seip: false, claimedSources: [] },
     uart: { asserted: false, receivePending: false },
   });
-  expect(recorder.drain(1).entries).toMatchObject([
+  const batch = recorder.drain(1);
+  expect(batch.entries).toMatchObject([
     {
       kind: InterruptLine,
       sequence: 0n,
@@ -150,6 +154,19 @@ it("records one UART byte through the PLIC and an S-mode handler in causal order
       write: true,
     },
   ]);
+  inspector.accept(batch, allObservationMask, undefined, board.inspectDevices());
+  expect(inspector.view(allObservationMask)?.receive).toMatchObject({
+    complete: true,
+    steps: [
+      { stage: "rise" },
+      { stage: "route" },
+      { stage: "trap" },
+      { stage: "claim" },
+      { stage: "read", byte: "0xa5" },
+      { stage: "complete" },
+    ],
+  });
+
   board.reset();
   expect(board.inspectDevices()).toMatchObject({
     attemptCount: 0n,

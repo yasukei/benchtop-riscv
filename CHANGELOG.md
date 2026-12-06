@@ -10,6 +10,7 @@ Until 1.0.0, any release may break compatibility.
 
 ### Added
 
+- Inspector devices and interrupts view with the board’s address map, live line levels, CLINT timer, recent MMIO accesses, and the latest UART receive interrupt chain.
 - Read-only snapshots of the CLINT, PLIC and UART, with interrupt-line records and opt-in MMIO records in Worker observation batches.
 - Inspector kernel profile with sampled OpenSBI and Linux functions, user and idle shares, and controls to record from boot.
 - The bundled Linux guest includes function symbol tables for the kernel and OpenSBI.

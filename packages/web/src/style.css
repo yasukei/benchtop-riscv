@@ -191,8 +191,27 @@ td {
 .trap-timeline,
 .sbi-call-log,
 .syscall-log,
-.kernel-profile {
+.kernel-profile,
+.devices-and-interrupts {
   margin-bottom: 16px;
+}
+
+.devices-and-interrupts li p {
+  margin-block: 2px 8px;
+}
+.devices-and-interrupts dl > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.devices-and-interrupts dd {
+  margin-inline-start: 0;
+}
+.devices-and-interrupts .device-accesses {
+  overflow-x: auto;
+}
+.devices-and-interrupts details {
+  margin-block: 6px;
 }
 
 .kernel-profile .controls {

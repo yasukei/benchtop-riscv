@@ -2,6 +2,15 @@
 export const packageName = "@benchtop-riscv/core";
 export { BusError } from "./bus.js";
 export type { AccessSize, Bus, BusAccessKind, Device, RamWindow } from "./bus.js";
+export type {
+  ClintSnapshot,
+  DeviceRegion,
+  DeviceSnapshot,
+  PlicSnapshot,
+  TestDeviceSnapshot,
+  UartSnapshot,
+  VirtDeviceSnapshot,
+} from "./device-state.js";
 export { MachineInterrupt, SupervisorInterrupt } from "./interrupts.js";
 export type {
   InterruptLine,

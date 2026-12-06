@@ -1,10 +1,16 @@
-import { defaultObservationMask, ObservationKind, pcSampleMask } from "@benchtop-riscv/core";
+import {
+  defaultObservationMask,
+  mmioAccessMask,
+  ObservationKind,
+  pcSampleMask,
+} from "@benchtop-riscv/core";
 import type {
   MachineState,
   MachineStatus,
   MachineToUiMessage,
   UiToMachineMessage,
 } from "@benchtop-riscv/core";
+import { createTestBoard } from "@benchtop-riscv/machine";
 import { describe, expect, it, vi } from "vitest";
 import type { ClientEvent } from "./machine-client.js";
 import type { LinuxBoot } from "./linux-images.js";
@@ -23,6 +29,7 @@ function state(overrides: Partial<MachineState> = {}): MachineState {
     x: Array<number>(32).fill(0),
     instret: 0,
     cpu: undefined,
+    devices: undefined,
     instruction: 0x13,
     stopReason: undefined,
     ...overrides,
@@ -39,6 +46,7 @@ function setup() {
     getObservation: () => observation.snapshot(),
     getSbiLog: () => observation.sbiSnapshot(),
     getSyscallLog: () => observation.syscallSnapshot(),
+    getDeviceView: () => observation.deviceView(),
     getProfileStatus: () => observation.profileStatus(),
     getProfileTable: (symbols) => observation.profileTable(symbols),
     clearProfile: () => observation.clearProfile(),
@@ -53,7 +61,12 @@ function setup() {
   const emit = (event: ClientEvent) => {
     if (
       event.type === "state" &&
-      !observation.accept(event.observation, event.observationArming, event.cpu?.board === "virt")
+      !observation.accept(
+        event.observation,
+        event.observationArming,
+        event.cpu?.board === "virt",
+        event.devices,
+      )
     )
       return;
     receive(event);
@@ -610,4 +623,72 @@ it("clears a recording at its matching Worker reply and loads symbols only on op
   expect(workbench.getSnapshot().profile).toMatchObject({ recording: true, total: 0n });
   emit(machineState(undefined, 1, 3n, true));
   expect(workbench.getSnapshot().profile.total).toBe(1n);
+});
+
+it("opens the devices view after timer setup and shows the replacement snapshot on reset", async () => {
+  const { workbench, emit, file, requestId, send } = setup();
+  const devices = createTestBoard().inspectDevices();
+  const observation = (generation: number) => ({
+    generation,
+    entries: [],
+    dropped: {},
+    nextSequence: 0n,
+  });
+  await workbench.loadFile(file);
+  emit({
+    type: "state",
+    ...state({
+      devices: {
+        ...devices,
+        attemptCount: 60n,
+        clint: { ...devices.clint, mtime: 6n, mtimecmp: 5n, mtip: true },
+      },
+    }),
+    requestId: requestId(),
+    observation: observation(1),
+  });
+  expect(workbench.getSnapshot().devices).toBeUndefined();
+
+  workbench.showDevices(true);
+  expect(send).toHaveBeenLastCalledWith({
+    type: "setObservationMask",
+    requestId: requestId(),
+    mask: defaultObservationMask | mmioAccessMask,
+  });
+  expect(workbench.getSnapshot().devices).toMatchObject({
+    attemptCount: "60",
+    timer: { mtime: "6", mtimecmp: "5", remaining: "0 ticks (due)" },
+    lines: [
+      { route: "CLINT → MTIP", asserted: true },
+      { route: "CLINT → MSIP", asserted: false },
+    ],
+  });
+  workbench.command("reset");
+  emit({
+    type: "state",
+    ...state({ devices }),
+    requestId: requestId(),
+    observation: observation(2),
+  });
+  expect(workbench.getSnapshot().devices).toMatchObject({
+    attemptCount: "0",
+    timer: { mtime: "0", mtimecmp: "18446744073709551615" },
+    lines: [
+      { route: "CLINT → MTIP", asserted: false },
+      { route: "CLINT → MSIP", asserted: false },
+    ],
+  });
+});
+
+it("keeps MMIO and PC sampling armed when their requests overlap", () => {
+  const { workbench, send, requestId } = setup();
+  workbench.profileCommand("start");
+  workbench.showDevices(true);
+  expect(send).toHaveBeenLastCalledWith({
+    type: "setObservationMask",
+    requestId: requestId(),
+    mask: defaultObservationMask | pcSampleMask | mmioAccessMask,
+  });
+  workbench.showDevices(false);
+  expect(send).toHaveBeenCalledTimes(3); // hello and two arming requests.
 });

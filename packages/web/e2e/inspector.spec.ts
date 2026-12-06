@@ -67,6 +67,35 @@ test("inspects the pinned Linux guest across views on one boot", async ({ page }
     await inspector.getByText("Kernel profile", { exact: true }).click();
   });
 
+  await test.step("Follow a key from the UART through Linux’s interrupt handler", async () => {
+    const devices = inspector
+      .locator("details")
+      .filter({
+        has: page.getByText("Devices and interrupts", { exact: true }),
+      })
+      .first();
+    await devices.getByText("Devices and interrupts", { exact: true }).click();
+    await expect(
+      devices.getByText("Press a key in the Linux terminal to record an interrupt."),
+    ).toBeVisible();
+    await input.press("x");
+    const chain = devices.getByRole("list", { name: "UART receive chain" });
+    await expect(chain.getByRole("listitem")).toHaveText([
+      /UART interrupt line rises/,
+      /PLIC asserts SEIP/,
+      /External interrupt traps into S-mode/,
+      /S-mode PLIC claim/,
+      /UART data read \(RBR\) 0x78/,
+      /S-mode PLIC complete/,
+    ]);
+    const timer = devices.getByRole("term").filter({ hasText: /^mtimecmp$/ });
+    await expect(timer.locator("..").getByRole("definition")).toHaveText(/^\d+$/);
+    await devices.getByText(/UART accesses/).click();
+    await expect(devices.getByRole("table", { name: "UART MMIO accesses" })).toBeVisible();
+    await input.press("Backspace");
+    await devices.getByText("Devices and interrupts", { exact: true }).click();
+  });
+
   // Future inspector views add steps to this test and share the booted page.
   await test.step("Show the current privilege and its guest layer together", async () => {
     await expect
@@ -205,6 +234,14 @@ test("inspects machine mode on the bare-metal board", async ({ page }) => {
   await expect(inspector.getByText("M-mode", { exact: true })).toBeVisible();
   await expect(inspector.getByText("Software layer", { exact: true })).toHaveCount(0);
   await expect(inspector.getByRole("rowheader")).toHaveCount(14);
+
+  await inspector.getByText("Devices and interrupts", { exact: true }).click();
+  const map = inspector.getByRole("list", { name: "Device address map" });
+  await expect(map).toContainText("CLINT");
+  await expect(map).toContainText("HTIF");
+  await expect(map).toContainText("tohost");
+  await expect(map).not.toContainText("PLIC");
+  await inspector.getByText("Devices and interrupts", { exact: true }).click();
 
   await page.getByRole("button", { name: "Run", exact: true }).click();
   await expect(page.getByLabel("Execution status")).toHaveText("halted · exit code 0 (pass)");
