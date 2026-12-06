@@ -102,7 +102,12 @@ function virtInspector() {
 describe("UART receive chain", () => {
   it("follows a receive interrupt across batches and displays an incomplete chain until completion", () => {
     const inspector = virtInspector();
-    inspector.accept(batch(prefix, 7), mask);
+    inspector.accept(batch(prefix.slice(0, 6), 6), mask);
+    expect(inspector.view(mask)?.receive).toMatchObject({
+      complete: false,
+      steps: [{ stage: "rise" }, { stage: "route" }, { stage: "trap" }, { stage: "claim" }],
+    });
+    inspector.accept(batch(prefix.slice(6), 7), mask);
     expect(inspector.view(mask)?.receive).toMatchObject({
       complete: false,
       steps: [
@@ -163,7 +168,7 @@ describe("UART receive chain", () => {
     const inspector = virtInspector();
     const zero = mmio(5, uart, 0, 0);
     inspector.accept(batch([...prefix.slice(0, 5), zero], 6), mask);
-    expect(inspector.view(mask)?.receive?.steps.at(-1)?.stage).toBe("claim");
+    expect(inspector.view(mask)?.receive).toEqual({ complete: false, steps: [] });
     inspector.accept(
       batch([{ ...line(6, uart, plicSourceLine, 10), asserted: false }, complete], 8),
       mask,
@@ -183,10 +188,13 @@ describe("UART receive chain", () => {
 
   it("does not attribute transmit IIR, unrelated claims or a divisor-latch read to receive", () => {
     const transmit = virtInspector();
-    transmit.accept(
-      batch([...prefix.slice(0, 5), mmio(5, uart, 2, 0xc2), mmio(6, uart, 0, 0), complete], 8),
-      mask,
-    );
+    transmit.accept(batch(prefix.slice(0, 3), 3), mask);
+    expect(transmit.view(mask)?.receive).toEqual({ complete: false, steps: [] });
+    transmit.accept(batch(prefix.slice(3, 5), 5), mask);
+    expect(transmit.view(mask)?.receive).toEqual({ complete: false, steps: [] });
+    transmit.accept(batch([mmio(5, uart, 2, 0xc2), mmio(6, uart, 0, 0)], 7), mask);
+    expect(transmit.view(mask)?.receive).toEqual({ complete: false, steps: [] });
+    transmit.accept(batch([complete], 8), mask);
     expect(transmit.view(mask)?.receive).toEqual({ complete: false, steps: [] });
 
     const unclaimed = virtInspector();
@@ -202,7 +210,7 @@ describe("UART receive chain", () => {
       ),
       mask,
     );
-    expect(unclaimed.view(mask)?.receive?.steps.at(-1)?.stage).toBe("trap");
+    expect(unclaimed.view(mask)?.receive).toEqual({ complete: false, steps: [] });
 
     const divisorLatch = virtInspector();
     divisorLatch.accept(

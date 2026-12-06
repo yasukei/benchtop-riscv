@@ -78,8 +78,9 @@ test("inspects the pinned Linux guest across views on one boot", async ({ page }
     await expect(
       devices.getByText("Press a key in the Linux terminal to record an interrupt."),
     ).toBeVisible();
-    await input.press("x");
     const chain = devices.getByRole("list", { name: "UART receive chain" });
+    await expect(chain).toHaveCount(0);
+    await input.press("x");
     await expect(chain.getByRole("listitem")).toHaveText([
       /UART interrupt line rises/,
       /PLIC asserts SEIP/,

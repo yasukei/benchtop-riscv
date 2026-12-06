@@ -54,7 +54,7 @@ export class UartReceive {
   private latest: UartInterrupt | undefined;
 
   get steps(): readonly ReceiveStep[] {
-    return (this.latest ?? this.claimed ?? this.pending)?.steps ?? [];
+    return this.latest?.steps ?? [];
   }
 
   interruptCoverage(): void {
